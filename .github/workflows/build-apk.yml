@@ -19,7 +19,12 @@ jobs:
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path "*/bin/sdkmanager" | sort -V | tail -1)"; fi
-          "$SDKMANAGER" "platforms;android-37"
+          if [ ! -f "$ANDROID_HOME/platforms/android-37/android.jar" ]; then
+            "$SDKMANAGER" --channel=3 "platforms;android-37" || {
+              "$SDKMANAGER" --list --channel=3
+              exit 1
+            }
+          fi
       - name: Generate debug signing key
         run: keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
       - name: Build APK
