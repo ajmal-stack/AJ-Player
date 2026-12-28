@@ -1,0 +1,33 @@
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+// Cinematic Nocturne (Dark)
+val ObsidianBg = Color(0xFF0B0D12)
+val SlateSurface = Color(0xFF141821)
+val SlateElevated = Color(0xFF1C2230)
+val SlateHighlight = Color(0xFF252D3E)
+val AmberGold = Color(0xFFF5A623)
+val AmberGoldDeep = Color(0xFF422900)
+val AmberGoldSoft = Color(0xFFFFD384)
+val IceTeal = Color(0xFF4FD1C5)
+val IceTealDeep = Color(0xFF083834)
+val CoralAlert = Color(0xFFFF6B6B)
+val CoralDeep = Color(0xFF441212)
+val TextLight = Color(0xFFF3F5F8)
+val TextMutedDark = Color(0xFF9AA4B2)
+val OutlineDark = Color(0xFF2A3242)
+
+// Daylight Studio (Light)
+val AlabasterBg = Color(0xFFF7F5F0)
+val PaperSurface = Color(0xFFFFFFFF)
+val StoneContainer = Color(0xFFECEAE4)
+val StoneElevated = Color(0xFFE3E0D8)
+val BurnishedAmber = Color(0xFFB96E00)
+val AmberTintLight = Color(0xFFFFE5B8)
+val DeepTeal = Color(0xFF0A756D)
+val TealTintLight = Color(0xFFC2F0EB)
+val CrimsonLight = Color(0xFFC63939)
+val TextInk = Color(0xFF161920)
+val TextMutedLight = Color(0xFF5A6270)
+val OutlineLight = Color(0xFFD5D1C8)

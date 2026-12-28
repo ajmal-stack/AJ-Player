@@ -1,0 +1,8 @@
+{
+  "name": "Remix AJ Player",
+  "description": "Offline-only Android video player with custom playback speeds, dark mode, background audio playback, audio buffering controls, multi-language subtitles, multi-language audio track selection, and local subtitle synchronization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
