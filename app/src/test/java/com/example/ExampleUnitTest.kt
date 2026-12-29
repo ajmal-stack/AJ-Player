@@ -2,6 +2,7 @@ package com.example
 
 import com.example.data.model.SubtitleCue
 import com.example.data.subtitle.SubtitleParser
+import com.example.data.youtube.YouTubeRepository
 import com.example.player.TrackLanguageMatcher
 import com.example.player.TrackMatchCandidate
 import org.junit.Assert.*
@@ -181,5 +182,54 @@ class ExampleUnitTest {
     assertNull(
       TrackLanguageMatcher.chooseSubtitleTrack(subTracks, preferredLang = "en", autoSelectEnabled = false, manualLangOverride = null),
     )
+  }
+
+  @Test
+  fun playlistHtmlMeta_extractsTitleEntitiesAuthorAndHttpsThumb() {
+    val html = """
+      <!doctype html><html><head>
+      <meta property="og:title" content="Rock &amp; Roll&#39;s Best - YouTube">
+      <meta property="og:image" content="https://i.ytimg.com/vi/abc123DEF45/hqdefault.jpg?sqp=1&amp;rs=2">
+      <meta name="author" content="Classic Hits">
+      </head><body></body></html>
+    """.trimIndent()
+    val meta = YouTubeRepository.parsePlaylistHtmlMeta(html)
+    assertNotNull(meta)
+    assertEquals("Rock & Roll's Best", meta?.title)
+    assertEquals("https://i.ytimg.com/vi/abc123DEF45/hqdefault.jpg?sqp=1&rs=2", meta?.thumbnailUrl)
+    assertEquals("Classic Hits", meta?.authorName)
+  }
+
+  @Test
+  fun playlistHtmlMeta_handlesReversedAttributesAndTitleFallback() {
+    val html = """
+      <html><head>
+      <title>Study Beats &#x2013; YouTube</title>
+      <meta content="https://i.ytimg.com/vi/xyz987ABC12/hqdefault.jpg" property="og:image">
+      </head></html>
+    """.trimIndent()
+    val meta = YouTubeRepository.parsePlaylistHtmlMeta(html)
+    assertNotNull(meta)
+    assertEquals("Study Beats", meta?.title)
+    assertEquals("https://i.ytimg.com/vi/xyz987ABC12/hqdefault.jpg", meta?.thumbnailUrl)
+  }
+
+  @Test
+  fun playlistHtmlMeta_rejectsGenericYouTubePlaceholdersAndInsecureThumbs() {
+    val html = """
+      <html><head>
+      <meta property="og:title" content="YouTube">
+      <meta property="og:image" content="http://i.ytimg.com/vi/abc123DEF45/hqdefault.jpg">
+      <meta name="twitter:image" content="https://www.youtube.com/img/desktop/yt_1200.png">
+      <meta name="author" content="Playlist">
+      </head></html>
+    """.trimIndent()
+    assertNull(YouTubeRepository.parsePlaylistHtmlMeta(html))
+  }
+
+  @Test
+  fun playlistHtmlMeta_ignoresDoubleDecodingEntities() {
+    assertEquals("&quot;hello&quot;", YouTubeRepository.decodeHtmlEntities("&amp;quot;hello&amp;quot;"))
+    assertEquals("A & B 'C' \"D\"", YouTubeRepository.decodeHtmlEntities("A &amp; B &#39;C&#39; &quot;D&quot;"))
   }
 }

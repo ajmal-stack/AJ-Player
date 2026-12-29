@@ -142,6 +142,17 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
                 youTubeRepo.updateTitleIfMissing(item, title)
             }
         }
+        youTubeController.onPlaylistMetadataDiscovered = { item, thumbnailUrl, channelName ->
+            viewModelScope.launch {
+                youTubeRepo.updatePlaylistMetadataIfMissing(item, thumbnailUrl, channelName)
+            }
+        }
+        viewModelScope.launch {
+            val savedItems = youTubeRepo.allItems.first()
+            if (savedItems.isNotEmpty()) {
+                youTubeRepo.backfillMissingMetadata(savedItems)
+            }
+        }
     }
 
     private var mediaObserverJob: Job? = null

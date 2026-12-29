@@ -96,6 +96,7 @@ class YouTubePlayerController(private val appContext: Context) {
     val state: StateFlow<YouTubePlaybackState> = _state.asStateFlow()
 
     var onMetadataDiscovered: ((YouTubeItemEntity, String) -> Unit)? = null
+    var onPlaylistMetadataDiscovered: ((YouTubeItemEntity, String?, String?) -> Unit)? = null
     var onPlaybackStarted: (() -> Unit)? = null
 
     private var webView: KeepAliveWebView? = null
@@ -672,6 +673,15 @@ class YouTubePlayerController(private val appContext: Context) {
 
                 if (resolved.isNotEmpty() && lastPlaylistSignature == signature) {
                     val byIndex = resolved.toMap()
+                    val preferredMeta = byIndex[0] ?: resolved.first().second
+                    val activePlaylistItem = _state.value.activeItem
+                    if (activePlaylistItem?.isPlaylist == true) {
+                        onPlaylistMetadataDiscovered?.invoke(
+                            activePlaylistItem,
+                            preferredMeta.thumbnailUrl,
+                            preferredMeta.authorName.takeIf { it.isNotBlank() },
+                        )
+                    }
                     _state.update { current ->
                         if (current.playlistItems.isEmpty()) return@update current
                         current.copy(
@@ -832,6 +842,15 @@ class YouTubePlayerController(private val appContext: Context) {
                         playlistItems = entries,
                         playlistSize = entries.size,
                     )
+                }
+
+                currentState.activeItem?.takeIf { it.isPlaylist }?.let { activePlaylist ->
+                    val firstThumb = entries.firstOrNull()?.thumbnailUrl
+                        ?: YouTubeUrlParser.thumbnailUrlForVideo(parsedIds.first())
+                    val firstChannel = entries.firstOrNull()?.channelName?.takeIf { it.isNotBlank() }
+                    if (firstThumb != null || firstChannel != null) {
+                        onPlaylistMetadataDiscovered?.invoke(activePlaylist, firstThumb, firstChannel)
+                    }
                 }
 
                 fetchPlaylistMetadata(
