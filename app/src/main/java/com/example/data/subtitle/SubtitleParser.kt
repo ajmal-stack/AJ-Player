@@ -7,6 +7,8 @@ object SubtitleParser {
     private val timecodeRegex = Regex(
         """(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(\d{1,2}:)?(\d{2}):(\d{2})[.,](\d{3})"""
     )
+    private val blockSplitRegex = Regex("\n{2,}")
+    private val htmlTagRegex = Regex("<[^>]+>")
 
     fun parse(content: String): List<SubtitleCue> {
         val normalized = content
@@ -16,7 +18,7 @@ object SubtitleParser {
             .trim()
         if (normalized.isEmpty()) return emptyList()
 
-        val blocks = normalized.split(Regex("\n{2,}"))
+        val blocks = normalized.split(blockSplitRegex)
         val cues = mutableListOf<SubtitleCue>()
 
         for (block in blocks) {
@@ -42,7 +44,7 @@ object SubtitleParser {
             )
             val textLines = lines.drop(timeLineIndex + 1)
                 .joinToString("\n")
-                .replace(Regex("<[^>]+>"), "")
+                .replace(htmlTagRegex, "")
                 .trim()
 
             if (textLines.isNotBlank() && endMs > startMs) {
@@ -55,7 +57,30 @@ object SubtitleParser {
     fun findActiveCue(cues: List<SubtitleCue>, positionMs: Long, offsetMs: Long): SubtitleCue? {
         if (cues.isEmpty()) return null
         val adjusted = positionMs - offsetMs
-        return cues.firstOrNull { adjusted in it.startMs..it.endMs }
+        var low = 0
+        var high = cues.lastIndex
+        var candidate = -1
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            val cue = cues[mid]
+            if (cue.startMs <= adjusted) {
+                candidate = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        if (candidate < 0) return null
+        val cue = cues[candidate]
+        if (adjusted <= cue.endMs) return cue
+        // Handle rare overlapping cues just before candidate
+        var idx = candidate - 1
+        while (idx >= 0 && candidate - idx <= 4) {
+            val prev = cues[idx]
+            if (adjusted in prev.startMs..prev.endMs) return prev
+            idx--
+        }
+        return null
     }
 
     private fun parseTimeToMs(hours: Long, minutes: Long, seconds: Long, millis: Long): Long {

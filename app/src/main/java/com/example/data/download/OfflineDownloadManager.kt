@@ -5,7 +5,6 @@ import android.net.Uri
 import com.example.data.db.VideoDao
 import com.example.data.model.SyncStatus
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,12 +42,12 @@ class OfflineDownloadManager(
     private val _lastSyncMessage = MutableStateFlow<String?>(null)
     val lastSyncMessage: StateFlow<String?> = _lastSyncMessage.asStateFlow()
 
-    fun getTotalOfflineStorageBytes(): Long {
-        return subtitleDir.listFiles()?.sumOf { it.length() } ?: 0L
+    suspend fun getTotalOfflineStorageBytes(): Long = withContext(Dispatchers.IO) {
+        subtitleDir.listFiles()?.sumOf { it.length() } ?: 0L
     }
 
-    fun getOfflineSubtitleCount(): Int {
-        return subtitleDir.listFiles()?.count { it.isFile && it.length() > 0L } ?: 0
+    suspend fun getOfflineSubtitleCount(): Int = withContext(Dispatchers.IO) {
+        subtitleDir.listFiles()?.count { it.isFile && it.length() > 0L } ?: 0
     }
 
     suspend fun syncAllOfflineData(onComplete: (Long) -> Unit) = withContext(Dispatchers.IO) {
@@ -60,10 +59,9 @@ class OfflineDownloadManager(
             var verifiedVideos = 0
             var verifiedSubs = 0
             var missingVideos = 0
+            val now = System.currentTimeMillis()
 
             for (video in videos) {
-                dao.updateSyncState(video.id, SyncStatus.SYNCING.name, System.currentTimeMillis())
-
                 val isReadable = checkUriReadable(video.localFilePath ?: video.streamUrl)
                 if (isReadable) verifiedVideos++ else missingVideos++
 
@@ -71,17 +69,20 @@ class OfflineDownloadManager(
                 for (sub in subs) {
                     val path = sub.localFilePath
                     val subExists = !path.isNullOrBlank() && File(path).let { it.exists() && it.length() > 0L }
-                    dao.updateSubtitleOfflineState(sub.id, path, subExists)
+                    if (sub.isSyncedOffline != subExists) {
+                        dao.updateSubtitleOfflineState(sub.id, path, subExists)
+                    }
                     if (subExists) verifiedSubs++
                 }
 
-                delay(40)
                 val finalStatus = if (isReadable) SyncStatus.OFFLINE_ONLY else SyncStatus.PENDING
-                dao.updateSyncState(video.id, finalStatus.name, System.currentTimeMillis())
+                if (video.syncStatus != finalStatus.name) {
+                    dao.updateSyncState(video.id, finalStatus.name, now)
+                }
             }
 
-            val now = System.currentTimeMillis()
-            onComplete(now)
+            val completedAt = System.currentTimeMillis()
+            onComplete(completedAt)
             _lastSyncMessage.value = if (missingVideos > 0) {
                 "Verified $verifiedVideos videos • $missingVideos missing • $verifiedSubs subtitles ready"
             } else {

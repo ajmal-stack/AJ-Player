@@ -56,6 +56,11 @@ class PlaybackService : MediaSessionService() {
             }
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
         }
+        val player = mediaSession?.player
+        if (player == null || player.mediaItemCount == 0) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         return super.onStartCommand(intent, flags, startId)
     }
 

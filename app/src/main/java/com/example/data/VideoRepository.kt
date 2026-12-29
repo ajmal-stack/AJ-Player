@@ -73,6 +73,7 @@ class VideoRepository(
         val posterPool = listOf("img_hero_cosmos", "img_thumb_nature", "img_thumb_ocean", "img_thumb_tokyo")
 
         val activeScannedIds = mutableSetOf<String>()
+        val toInsert = mutableListOf<VideoEntity>()
         var visibleCount = 0
 
         scanned.forEachIndexed { idx, item ->
@@ -86,25 +87,26 @@ class VideoRepository(
             if (prev != null) {
                 if (prev.id in hiddenIds) return@forEachIndexed
                 activeScannedIds.add(prev.id)
-                dao.updateVideo(
-                    prev.copy(
-                        title = item.title,
-                        category = item.folderName,
-                        subtitle = "${item.folderName} • ${item.containerLabel}",
-                        streamUrl = uriStr,
-                        downloadUrl = uriStr,
-                        localFilePath = uriStr,
-                        durationMs = if (item.durationMs > 0L) item.durationMs else prev.durationMs,
-                        estimatedSizeBytes = if (item.sizeBytes > 0L) item.sizeBytes else prev.estimatedSizeBytes,
-                        downloadedBytes = if (item.sizeBytes > 0L) item.sizeBytes else prev.downloadedBytes,
-                        resolutionBadge = "${item.resolutionBadge} • ${item.containerLabel}",
-                        downloadStatus = DownloadStatus.DOWNLOADED.name,
-                        syncStatus = SyncStatus.OFFLINE_ONLY.name,
-                        isLocalImport = true,
-                    )
+                val updated = prev.copy(
+                    title = item.title,
+                    category = item.folderName,
+                    subtitle = "${item.folderName} • ${item.containerLabel}",
+                    streamUrl = uriStr,
+                    downloadUrl = uriStr,
+                    localFilePath = uriStr,
+                    durationMs = if (item.durationMs > 0L) item.durationMs else prev.durationMs,
+                    estimatedSizeBytes = if (item.sizeBytes > 0L) item.sizeBytes else prev.estimatedSizeBytes,
+                    downloadedBytes = if (item.sizeBytes > 0L) item.sizeBytes else prev.downloadedBytes,
+                    resolutionBadge = "${item.resolutionBadge} • ${item.containerLabel}",
+                    downloadStatus = DownloadStatus.DOWNLOADED.name,
+                    syncStatus = SyncStatus.OFFLINE_ONLY.name,
+                    isLocalImport = true,
                 )
+                if (updated != prev) {
+                    dao.updateVideo(updated)
+                }
             } else {
-                dao.insertVideo(
+                toInsert.add(
                     VideoEntity(
                         id = stableId,
                         title = item.title,
@@ -121,13 +123,19 @@ class VideoRepository(
                         downloadStatus = DownloadStatus.DOWNLOADED.name,
                         syncStatus = SyncStatus.OFFLINE_ONLY.name,
                         resolutionBadge = "${item.resolutionBadge} • ${item.containerLabel}",
-                        audioLanguagesCsv = "en",
-                        subtitleLanguagesCsv = "en",
+                        audioLanguagesCsv = "",
+                        subtitleLanguagesCsv = "",
+                        preferredAudioLang = "",
+                        preferredSubtitleLang = "",
                         isLocalImport = true,
                         addedAtMs = item.dateModifiedMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
                     )
                 )
             }
+        }
+
+        if (toInsert.isNotEmpty()) {
+            dao.insertVideos(toInsert)
         }
 
         // Remove previously scanned MediaStore entries that no longer exist or were hidden
@@ -165,9 +173,9 @@ class VideoRepository(
     suspend fun syncAllOffline(onTimestampUpdated: (Long) -> Unit) =
         downloadManager.syncAllOfflineData(onTimestampUpdated)
 
-    fun getTotalOfflineStorageBytes(): Long = downloadManager.getTotalOfflineStorageBytes()
+    suspend fun getTotalOfflineStorageBytes(): Long = downloadManager.getTotalOfflineStorageBytes()
 
-    fun getOfflineSubtitleCount(): Int = downloadManager.getOfflineSubtitleCount()
+    suspend fun getOfflineSubtitleCount(): Int = downloadManager.getOfflineSubtitleCount()
 
     suspend fun importSubtitleFile(videoId: String, uri: Uri, languageCode: String = "en"): SubtitleEntity? =
         withContext(Dispatchers.IO) {
@@ -312,10 +320,14 @@ class VideoRepository(
     suspend fun removeVideo(id: String) = finalizeDeletedVideo(id)
 
     private fun detectSubtitleLangFromName(fileName: String): String? {
-        val lower = fileName.lowercase()
-        val codes = listOf("en", "es", "fr", "de", "ja", "ko", "pt", "zh")
-        return codes.firstOrNull { code ->
-            lower.contains(".$code.") || lower.contains("_$code.") || lower.contains("-$code.")
+        val tokens = fileName.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+        return when {
+            tokens.any { it == "hi" || it == "hin" || it == "hindi" } -> "hi"
+            tokens.any { it == "en" || it == "eng" || it == "english" } -> "en"
+            else -> {
+                val codes = listOf("es", "fr", "de", "ja", "ko", "pt", "zh")
+                codes.firstOrNull { code -> code in tokens }
+            }
         }
     }
 

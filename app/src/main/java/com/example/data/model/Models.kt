@@ -7,6 +7,13 @@ enum class AppTab(val label: String) {
     SETTINGS("Settings"),
 }
 
+enum class AppThemeMode(val label: String) {
+    SYSTEM("System"),
+    LIGHT("Light"),
+    DARK("Dark"),
+    AMOLED("AMOLED"),
+}
+
 enum class DownloadStatus {
     NOT_DOWNLOADED,
     QUEUED,
@@ -31,41 +38,50 @@ enum class BufferProfile(
     val bufferForPlaybackAfterRebufferMs: Int,
     val backBufferMs: Int,
 ) {
+    REALTIME(
+        label = "Realtime",
+        description = "Instant startup and zero-lag audio language switching for local videos.",
+        minBufferMs = 2_000,
+        maxBufferMs = 10_000,
+        bufferForPlaybackMs = 100,
+        bufferForPlaybackAfterRebufferMs = 200,
+        backBufferMs = 5_000,
+    ),
     LOW_LATENCY(
         label = "Instant Seek",
-        description = "Fastest startup and snappy seeking with minimal RAM usage.",
-        minBufferMs = 15_000,
-        maxBufferMs = 30_000,
-        bufferForPlaybackMs = 1_500,
-        bufferForPlaybackAfterRebufferMs = 3_000,
+        description = "Fast startup and snappy seeking with light rewind reserve.",
+        minBufferMs = 5_000,
+        maxBufferMs = 18_000,
+        bufferForPlaybackMs = 200,
+        bufferForPlaybackAfterRebufferMs = 350,
         backBufferMs = 10_000,
     ),
     BALANCED(
         label = "Balanced",
-        description = "Smooth everyday local playback with steady audio pre-buffering.",
-        minBufferMs = 30_000,
-        maxBufferMs = 60_000,
-        bufferForPlaybackMs = 2_500,
-        bufferForPlaybackAfterRebufferMs = 5_000,
-        backBufferMs = 30_000,
+        description = "Steady everyday local playback with smooth audio pre-buffering.",
+        minBufferMs = 10_000,
+        maxBufferMs = 30_000,
+        bufferForPlaybackMs = 300,
+        bufferForPlaybackAfterRebufferMs = 500,
+        backBufferMs = 20_000,
     ),
     COMMUTE_SAFE(
         label = "Deep Audio",
-        description = "Large audio & rewind buffer for long background listening sessions.",
-        minBufferMs = 60_000,
-        maxBufferMs = 150_000,
-        bufferForPlaybackMs = 4_000,
-        bufferForPlaybackAfterRebufferMs = 8_000,
-        backBufferMs = 60_000,
+        description = "Larger rewind reserve for long background listening sessions.",
+        minBufferMs = 20_000,
+        maxBufferMs = 60_000,
+        bufferForPlaybackMs = 500,
+        bufferForPlaybackAfterRebufferMs = 800,
+        backBufferMs = 45_000,
     ),
     CUSTOM(
         label = "Custom",
         description = "Fine-tuned manual buffer thresholds.",
-        minBufferMs = 30_000,
-        maxBufferMs = 60_000,
-        bufferForPlaybackMs = 2_500,
-        bufferForPlaybackAfterRebufferMs = 5_000,
-        backBufferMs = 30_000,
+        minBufferMs = 2_000,
+        maxBufferMs = 10_000,
+        bufferForPlaybackMs = 100,
+        bufferForPlaybackAfterRebufferMs = 200,
+        backBufferMs = 5_000,
     ),
 }
 
@@ -106,11 +122,11 @@ data class BufferTelemetry(
     val bufferedAheadMs: Long = 0L,
     val bufferedPercent: Int = 0,
     val isBuffering: Boolean = false,
-    val activeProfile: BufferProfile = BufferProfile.BALANCED,
-    val minBufferMs: Int = 30_000,
-    val maxBufferMs: Int = 60_000,
-    val backBufferMs: Int = 30_000,
-    val playbackBufferMs: Int = 2_500,
+    val activeProfile: BufferProfile = BufferProfile.REALTIME,
+    val minBufferMs: Int = BufferProfile.REALTIME.minBufferMs,
+    val maxBufferMs: Int = BufferProfile.REALTIME.maxBufferMs,
+    val backBufferMs: Int = BufferProfile.REALTIME.backBufferMs,
+    val playbackBufferMs: Int = BufferProfile.REALTIME.bufferForPlaybackMs,
     val cacheUsedBytes: Long = 0L,
 )
 
@@ -130,23 +146,28 @@ enum class SleepTimerOption(val label: String, val minutes: Int) {
 }
 
 data class PlayerSettingsState(
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
     val darkMode: Boolean = true,
     val defaultSpeed: Float = 1.0f,
+    val seekDurationSeconds: Int = 10,
     val backgroundAudioEnabled: Boolean = true,
     val youtubeBackgroundEnabled: Boolean = true,
     val autoSyncOnWifi: Boolean = true,
     val autoPlayNext: Boolean = true,
-    val bufferProfile: BufferProfile = BufferProfile.BALANCED,
-    val minBufferMs: Int = BufferProfile.BALANCED.minBufferMs,
-    val maxBufferMs: Int = BufferProfile.BALANCED.maxBufferMs,
-    val bufferForPlaybackMs: Int = BufferProfile.BALANCED.bufferForPlaybackMs,
-    val backBufferMs: Int = BufferProfile.BALANCED.backBufferMs,
-    val preferredAudioLanguage: String = "en",
+    val bufferProfile: BufferProfile = BufferProfile.REALTIME,
+    val minBufferMs: Int = BufferProfile.REALTIME.minBufferMs,
+    val maxBufferMs: Int = BufferProfile.REALTIME.maxBufferMs,
+    val bufferForPlaybackMs: Int = BufferProfile.REALTIME.bufferForPlaybackMs,
+    val backBufferMs: Int = BufferProfile.REALTIME.backBufferMs,
+    val preferredAudioLanguage: String = "hi",
     val preferredSubtitleLanguage: String = "en",
+    val autoSelectPreferredTracks: Boolean = true,
     val subtitleFontSizeSp: Float = 18f,
     val subtitleBackgroundOpacity: Float = 0.72f,
     val lastSyncTimestampMs: Long = 0L,
     val hiddenVideoIds: Set<String> = emptySet(),
+    val manualAudioVideoIds: Set<String> = emptySet(),
+    val manualSubVideoIds: Set<String> = emptySet(),
 )
 
 data class LanguageOption(
@@ -156,6 +177,7 @@ data class LanguageOption(
 )
 
 val SUPPORTED_LANGUAGES = listOf(
+    LanguageOption("hi", "Hindi", "हिन्दी"),
     LanguageOption("en", "English", "English"),
     LanguageOption("es", "Spanish", "Español"),
     LanguageOption("fr", "French", "Français"),
@@ -167,6 +189,8 @@ val SUPPORTED_LANGUAGES = listOf(
 )
 
 val SPEED_PRESETS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f, 3.0f)
+
+val SEEK_DURATION_OPTIONS = listOf(5, 10, 15, 30)
 
 fun formatDuration(ms: Long): String {
     val totalSec = (ms.coerceAtLeast(0L)) / 1000L
@@ -193,6 +217,7 @@ fun formatBytes(bytes: Long): String {
 }
 
 fun languageDisplayName(code: String): String {
-    return SUPPORTED_LANGUAGES.firstOrNull { it.code.equals(code, ignoreCase = true) }?.displayName
+    val canonical = com.example.player.TrackLanguageMatcher.normalizeCanonicalCode(code, null) ?: code
+    return SUPPORTED_LANGUAGES.firstOrNull { it.code.equals(canonical, ignoreCase = true) }?.displayName
         ?: code.uppercase().ifBlank { "Default" }
 }

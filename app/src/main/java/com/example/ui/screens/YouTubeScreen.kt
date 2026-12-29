@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Link
@@ -159,9 +160,9 @@ fun YouTubeScreen(
             // Paste & Play Input Card
             item {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    shape = RoundedCornerShape(22.dp),
-                    tonalElevation = 2.dp,
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 6.dp),
@@ -171,7 +172,7 @@ fun YouTubeScreen(
                             Icon(
                                 imageVector = Icons.Rounded.OndemandVideo,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.tertiary,
+                                tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(20.dp),
                             )
                             Spacer(Modifier.width(8.dp))
@@ -261,13 +262,24 @@ fun YouTubeScreen(
                         )
 
                         if (!errorMessage.isNullOrBlank()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = errorMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.testTag("youtube_url_error"),
-                            )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = errorMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
                         }
 
                         Spacer(Modifier.height(12.dp))
@@ -329,7 +341,7 @@ fun YouTubeScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.PlaylistAdd,
                                     contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text("Save")
@@ -472,8 +484,8 @@ fun YouTubeScreen(
 private fun YouTubeEmptyStateCard(modifier: Modifier = Modifier) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(22.dp),
-        tonalElevation = 1.dp,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
@@ -566,30 +578,26 @@ private fun YouTubeItemCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onPlay)
             .testTag("youtube_item_${item.id}"),
-        color = if (isActive) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        } else {
-            MaterialTheme.colorScheme.surface
-        },
-        border = if (isActive) {
-            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-        } else null,
-        tonalElevation = if (isActive) 3.dp else 1.dp,
-        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (isActive) 1.5.dp else 1.dp,
+            color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        ),
+        shape = RoundedCornerShape(16.dp),
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .width(126.dp)
+                    .width(120.dp)
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer),
                 contentAlignment = Alignment.Center,
             ) {
                 if (!item.thumbnailUrl.isNullOrBlank()) {
@@ -604,43 +612,33 @@ private fun YouTubeItemCard(
                         imageVector = if (item.isPlaylist) Icons.AutoMirrored.Rounded.PlaylistPlay else Icons.Rounded.OndemandVideo,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(30.dp),
+                        modifier = Modifier.size(28.dp),
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.22f)),
-                )
-
                 Surface(
-                    color = if (item.isPlaylist) {
-                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.92f)
-                    } else {
-                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.92f)
-                    },
-                    shape = RoundedCornerShape(6.dp),
+                    color = Color.Black.copy(alpha = 0.74f),
+                    shape = RoundedCornerShape(5.dp),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(5.dp),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
                             imageVector = if (item.isPlaylist) Icons.AutoMirrored.Rounded.PlaylistPlay else Icons.Rounded.PlayArrow,
                             contentDescription = null,
-                            tint = Color.Black,
+                            tint = Color.White,
                             modifier = Modifier.size(12.dp),
                         )
                         Spacer(Modifier.width(2.dp))
                         Text(
-                            text = if (item.isPlaylist) "LIST" else "YT",
+                            text = if (item.isPlaylist) "PLAYLIST" else "VIDEO",
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.Black,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
                         )
                     }
                 }

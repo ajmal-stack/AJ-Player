@@ -18,6 +18,13 @@ val TextLight = Color(0xFFF3F5F8)
 val TextMutedDark = Color(0xFF9AA4B2)
 val OutlineDark = Color(0xFF2A3242)
 
+// Pure AMOLED Black
+val AmoledBlack = Color(0xFF000000)
+val AmoledSurface = Color(0xFF0A0A0C)
+val AmoledElevated = Color(0xFF121317)
+val AmoledHighlight = Color(0xFF1A1C22)
+val AmoledOutline = Color(0xFF23262F)
+
 // Daylight Studio (Light)
 val AlabasterBg = Color(0xFFF7F5F0)
 val PaperSurface = Color(0xFFFFFFFF)

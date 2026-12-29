@@ -14,7 +14,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.example.data.db.SubtitleEntity
@@ -63,6 +65,7 @@ data class ActivePlaybackState(
     val bufferTelemetry: BufferTelemetry = BufferTelemetry(),
     val errorMessage: String? = null,
     val isOfflineSource: Boolean = true,
+    val repeatCurrentVideo: Boolean = false,
 )
 
 @OptIn(UnstableApi::class)
@@ -76,8 +79,10 @@ class KinoPlayEngine(private val context: Context) {
     private var playlist: List<VideoEntity> = emptyList()
     private var sleepTimerDeadlineMs: Long? = null
 
-    private var trackSelector: DefaultTrackSelector = createTrackSelector()
-    private var exoPlayer: ExoPlayer = createExoPlayer(currentSettings)
+    private var trackSelectorInstance: DefaultTrackSelector? = null
+    private var exoPlayerInstance: ExoPlayer? = null
+    private var autoAudioAppliedForVideoId: String? = null
+    private var autoSubAppliedForVideoId: String? = null
 
     private val _state = MutableStateFlow(ActivePlaybackState())
     val state: StateFlow<ActivePlaybackState> = _state.asStateFlow()
@@ -89,19 +94,28 @@ class KinoPlayEngine(private val context: Context) {
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _state.value = _state.value.copy(isPlaying = isPlaying)
-            if (isPlaying) startProgressPolling() else saveCurrentProgressNow()
+            if (isPlaying) {
+                startProgressPolling()
+            } else {
+                saveCurrentProgressNow()
+                stopProgressPollingIfIdle()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            val player = exoPlayerInstance ?: return
             val isBuffering = playbackState == Player.STATE_BUFFERING
-            val duration = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+            val duration = player.duration.takeIf { it > 0L && it != C.TIME_UNSET }
                 ?: _state.value.currentVideo?.durationMs ?: 0L
-            _state.value = _state.value.copy(
+            val prev = _state.value
+            val pos = player.currentPosition.coerceAtLeast(0L)
+            val buffered = player.bufferedPosition.coerceAtLeast(pos)
+            _state.value = prev.copy(
                 isBuffering = isBuffering,
                 durationMs = duration,
-                errorMessage = if (playbackState == Player.STATE_READY) null else _state.value.errorMessage,
+                errorMessage = if (playbackState == Player.STATE_READY) null else prev.errorMessage,
+                bufferTelemetry = buildBufferTelemetry(pos, buffered, player),
             )
-            updateBufferTelemetry()
 
             if (playbackState == Player.STATE_ENDED) {
                 val endedVideo = _state.value.currentVideo
@@ -109,14 +123,18 @@ class KinoPlayEngine(private val context: Context) {
                     onSaveProgress.value?.invoke(endedVideo.id, 0L, duration)
                 }
                 if (_state.value.sleepTimerOption == SleepTimerOption.END_OF_VIDEO) {
-                    exoPlayer.pause()
+                    player.pause()
                     clearSleepTimer()
                     onSleepTimerExpired.value?.invoke()
+                } else if (_state.value.repeatCurrentVideo) {
+                    player.seekTo(0L)
+                    player.play()
                 } else if (currentSettings.autoPlayNext && _state.value.hasNext) {
                     playNext()
                 } else {
-                    exoPlayer.seekTo(0L)
-                    exoPlayer.pause()
+                    player.seekTo(0L)
+                    player.pause()
+                    stopProgressPollingIfIdle()
                 }
             }
         }
@@ -126,7 +144,9 @@ class KinoPlayEngine(private val context: Context) {
         }
 
         override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
-            _state.value = _state.value.copy(playbackSpeed = playbackParameters.speed)
+            if (_state.value.playbackSpeed != playbackParameters.speed) {
+                _state.value = _state.value.copy(playbackSpeed = playbackParameters.speed)
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -135,68 +155,115 @@ class KinoPlayEngine(private val context: Context) {
                 isBuffering = false,
                 isPlaying = false,
             )
+            stopProgressPollingIfIdle()
         }
     }
 
-    init {
-        exoPlayer.addListener(playerListener)
-        startProgressPolling()
+    private fun ensureTrackSelector(): DefaultTrackSelector {
+        return trackSelectorInstance ?: createTrackSelector().also { trackSelectorInstance = it }
     }
 
-    fun getPlayer(): ExoPlayer = exoPlayer
+    private fun ensurePlayer(): ExoPlayer {
+        exoPlayerInstance?.let { return it }
+        val selector = ensureTrackSelector()
+        val created = createExoPlayer(currentSettings, selector).apply {
+            repeatMode = if (_state.value.repeatCurrentVideo) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            addListener(playerListener)
+        }
+        exoPlayerInstance = created
+        return created
+    }
+
+    private val exoPlayer: ExoPlayer
+        get() = ensurePlayer()
+
+    private val trackSelector: DefaultTrackSelector
+        get() = ensureTrackSelector()
+
+    fun getPlayer(): ExoPlayer = ensurePlayer()
 
     private fun createTrackSelector(): DefaultTrackSelector {
         return DefaultTrackSelector(context.applicationContext).apply {
             parameters = buildUponParameters()
-                .setPreferredAudioLanguage(currentSettings.preferredAudioLanguage)
-                .setPreferredTextLanguage(currentSettings.preferredSubtitleLanguage)
+                .setPreferredAudioLanguage(
+                    currentSettings.preferredAudioLanguage.takeIf { currentSettings.autoSelectPreferredTracks }
+                )
+                .setPreferredTextLanguage(null)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                .setAllowAudioMixedSampleRateAdaptiveness(true)
+                .setAllowAudioMixedChannelCountAdaptiveness(true)
+                .setAllowVideoNonSeamlessAdaptiveness(true)
                 .build()
         }
     }
 
-    private fun createExoPlayer(settings: PlayerSettingsState): ExoPlayer {
+    private fun createExoPlayer(
+        settings: PlayerSettingsState,
+        selector: DefaultTrackSelector,
+    ): ExoPlayer {
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        val renderersFactory = DefaultRenderersFactory(context.applicationContext)
+            .setEnableDecoderFallback(true)
+            .setEnableAudioTrackPlaybackParams(true)
+
         val mediaSourceFactory = DefaultMediaSourceFactory(
             AudioBufferConfig.buildLocalDataSourceFactory(context)
         )
 
-        return ExoPlayer.Builder(context.applicationContext)
-            .setTrackSelector(trackSelector)
+        return ExoPlayer.Builder(context.applicationContext, renderersFactory)
+            .setTrackSelector(selector)
             .setLoadControl(AudioBufferConfig.buildLoadControl(settings))
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
-            .build()
+            .build().apply {
+                setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            }
     }
 
     fun applySettings(settings: PlayerSettingsState, rebuildBufferEngine: Boolean = false) {
-        val bufferChanged = settings.minBufferMs != currentSettings.minBufferMs ||
+        val bufferChanged = settings.bufferProfile != currentSettings.bufferProfile ||
+            settings.minBufferMs != currentSettings.minBufferMs ||
             settings.maxBufferMs != currentSettings.maxBufferMs ||
             settings.bufferForPlaybackMs != currentSettings.bufferForPlaybackMs ||
             settings.backBufferMs != currentSettings.backBufferMs
         currentSettings = settings
 
-        trackSelector.parameters = trackSelector.buildUponParameters()
-            .setPreferredAudioLanguage(settings.preferredAudioLanguage)
-            .setPreferredTextLanguage(settings.preferredSubtitleLanguage)
-            .build()
+        trackSelectorInstance?.let { selector ->
+            selector.parameters = selector.buildUponParameters()
+                .setPreferredAudioLanguage(
+                    settings.preferredAudioLanguage.takeIf { settings.autoSelectPreferredTracks }
+                )
+                .setPreferredTextLanguage(null)
+                .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                .setAllowAudioMixedSampleRateAdaptiveness(true)
+                .setAllowAudioMixedChannelCountAdaptiveness(true)
+                .setAllowVideoNonSeamlessAdaptiveness(true)
+                .build()
+        }
 
-        if (rebuildBufferEngine && bufferChanged) {
+        val currentPlayer = exoPlayerInstance
+        if (rebuildBufferEngine && bufferChanged && currentPlayer != null) {
             val prevVideo = _state.value.currentVideo
-            val prevPos = exoPlayer.currentPosition
-            val wasPlaying = exoPlayer.isPlaying
-            val prevSpeed = exoPlayer.playbackParameters.speed
+            val prevPos = currentPlayer.currentPosition
+            val wasPlaying = currentPlayer.isPlaying
+            val prevSpeed = currentPlayer.playbackParameters.speed
 
-            exoPlayer.removeListener(playerListener)
-            exoPlayer.release()
-            trackSelector = createTrackSelector()
-            exoPlayer = createExoPlayer(settings)
-            exoPlayer.addListener(playerListener)
+            currentPlayer.removeListener(playerListener)
+            currentPlayer.release()
+            val newSelector = createTrackSelector()
+            trackSelectorInstance = newSelector
+            val newPlayer = createExoPlayer(settings, newSelector).apply {
+                repeatMode = if (_state.value.repeatCurrentVideo) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                addListener(playerListener)
+            }
+            exoPlayerInstance = newPlayer
 
             if (prevVideo != null) {
                 prepareAndPlay(
@@ -209,7 +276,9 @@ class KinoPlayEngine(private val context: Context) {
                 )
             }
         }
-        updateBufferTelemetry()
+        if (exoPlayerInstance != null) {
+            updateBufferTelemetry()
+        }
     }
 
     fun setPlaylist(videos: List<VideoEntity>) {
@@ -253,11 +322,24 @@ class KinoPlayEngine(private val context: Context) {
         preserveAudioOnly: Boolean = false,
     ) {
         loadedSubtitleEntities = subtitles
+        autoAudioAppliedForVideoId = null
+        autoSubAppliedForVideoId = null
+        activeCues = emptyList()
 
-        // Fix: reset Audio-Only mode and re-enable video track when opening a new video
+        // Reset Audio-Only mode, re-enable video track, keep text disabled until TrackLanguageMatcher decides
         val nextAudioOnly = if (preserveAudioOnly) _state.value.isAudioOnlyMode else false
+        val manualAudio = video.preferredAudioLang.takeIf {
+            it.isNotBlank() && video.id in currentSettings.manualAudioVideoIds
+        }
+        val initialPreferredAudio = manualAudio
+            ?: currentSettings.preferredAudioLanguage.takeIf { currentSettings.autoSelectPreferredTracks }
         trackSelector.parameters = trackSelector.buildUponParameters()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, nextAudioOnly)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            .setPreferredAudioLanguage(initialPreferredAudio)
+            .setPreferredTextLanguage(null)
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .build()
 
         val localPath = video.localFilePath ?: video.streamUrl
@@ -289,6 +371,8 @@ class KinoPlayEngine(private val context: Context) {
             currentPositionMs = startPos,
             playbackSpeed = initialSpeed,
             subtitleOffsetMs = video.subtitleOffsetMs,
+            activeSubtitleTrackId = null,
+            activeSubtitleCue = null,
             errorMessage = null,
             isOfflineSource = true,
         )
@@ -304,14 +388,6 @@ class KinoPlayEngine(private val context: Context) {
         }
 
         buildInitialSubtitleList(subtitles)
-        val preferredSub = subtitles.firstOrNull { it.languageCode.equals(video.preferredSubtitleLang, ignoreCase = true) }
-            ?: subtitles.firstOrNull { it.languageCode.equals(currentSettings.preferredSubtitleLanguage, ignoreCase = true) }
-            ?: subtitles.firstOrNull()
-        if (video.preferredSubtitleLang != "off" && preferredSub != null) {
-            selectSubtitleTrack(preferredSub.id)
-        } else {
-            selectSubtitleTrack(null)
-        }
     }
 
     private fun buildInitialSubtitleList(subtitles: List<SubtitleEntity>) {
@@ -332,7 +408,9 @@ class KinoPlayEngine(private val context: Context) {
 
     private fun refreshTracksFromPlayer(tracks: Tracks) {
         val liveAudio = mutableListOf<PlayerAudioTrack>()
+        val audioCandidates = mutableListOf<TrackMatchCandidate>()
         val liveSubs = mutableListOf<PlayerSubtitleTrack>()
+        val subCandidates = mutableListOf<TrackMatchCandidate>()
 
         tracks.groups.forEachIndexed { groupIdx, group ->
             when (group.type) {
@@ -350,9 +428,10 @@ class KinoPlayEngine(private val context: Context) {
                             else -> "Audio"
                         }
                         val bitrate = if (format.bitrate > 0) format.bitrate / 1000 else 0
+                        val id = "live_audio_${groupIdx}_$trackIdx"
                         liveAudio.add(
                             PlayerAudioTrack(
-                                id = "live_audio_${groupIdx}_$trackIdx",
+                                id = id,
                                 label = display,
                                 languageCode = lang,
                                 channels = channels,
@@ -363,6 +442,14 @@ class KinoPlayEngine(private val context: Context) {
                                 trackIndex = trackIdx,
                             )
                         )
+                        audioCandidates.add(
+                            TrackMatchCandidate(
+                                id = id,
+                                languageCode = format.language,
+                                label = format.label,
+                                isDefault = (format.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0,
+                            )
+                        )
                     }
                 }
                 C.TRACK_TYPE_TEXT -> {
@@ -371,9 +458,10 @@ class KinoPlayEngine(private val context: Context) {
                         val lang = format.language ?: "und"
                         val display = format.label?.takeIf { it.isNotBlank() }
                             ?: "${languageDisplayName(lang)} (Embedded)"
+                        val id = "live_sub_${groupIdx}_$trackIdx"
                         liveSubs.add(
                             PlayerSubtitleTrack(
-                                id = "live_sub_${groupIdx}_$trackIdx",
+                                id = id,
                                 label = display,
                                 languageCode = lang,
                                 isSelected = group.isTrackSelected(trackIdx),
@@ -383,12 +471,28 @@ class KinoPlayEngine(private val context: Context) {
                                 trackIndex = trackIdx,
                             )
                         )
+                        subCandidates.add(
+                            TrackMatchCandidate(
+                                id = id,
+                                languageCode = format.language,
+                                label = format.label,
+                                isDefault = (format.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0,
+                            )
+                        )
                     }
                 }
             }
         }
 
         val offlineSubs = loadedSubtitleEntities.map { entity ->
+            subCandidates.add(
+                TrackMatchCandidate(
+                    id = entity.id,
+                    languageCode = entity.languageCode,
+                    label = entity.label,
+                    isDefault = false,
+                )
+            )
             PlayerSubtitleTrack(
                 id = entity.id,
                 label = entity.label,
@@ -401,28 +505,82 @@ class KinoPlayEngine(private val context: Context) {
             )
         }
 
+        val allSubs = liveSubs + offlineSubs
         _state.value = _state.value.copy(
             audioTracks = liveAudio,
-            subtitleTracks = liveSubs + offlineSubs,
+            subtitleTracks = allSubs,
         )
+
+        val video = _state.value.currentVideo ?: return
+
+        // Apply preferred or manual audio track once real audio tracks are available
+        if (autoAudioAppliedForVideoId != video.id && liveAudio.isNotEmpty()) {
+            autoAudioAppliedForVideoId = video.id
+            val manualAudio = video.preferredAudioLang.takeIf {
+                it.isNotBlank() && video.id in currentSettings.manualAudioVideoIds
+            }
+            val chosen = TrackLanguageMatcher.chooseAudioTrack(
+                tracks = audioCandidates,
+                preferredLang = currentSettings.preferredAudioLanguage,
+                autoSelectEnabled = currentSettings.autoSelectPreferredTracks,
+                manualLangOverride = manualAudio,
+            )
+            if (chosen != null) {
+                val targetTrack = liveAudio.firstOrNull { it.id == chosen.id }
+                if (targetTrack != null && !targetTrack.isSelected) {
+                    applyAudioTrackInternal(targetTrack)
+                }
+            }
+        }
+
+        // Apply preferred or manual subtitle track once tracks are loaded; never auto-enable unrelated languages
+        if (autoSubAppliedForVideoId != video.id && (tracks.groups.isNotEmpty() || offlineSubs.isNotEmpty())) {
+            autoSubAppliedForVideoId = video.id
+            val manualSub = video.preferredSubtitleLang.takeIf {
+                it.isNotBlank() && video.id in currentSettings.manualSubVideoIds
+            }
+            val chosen = TrackLanguageMatcher.chooseSubtitleTrack(
+                tracks = subCandidates,
+                preferredLang = currentSettings.preferredSubtitleLanguage,
+                autoSelectEnabled = currentSettings.autoSelectPreferredTracks,
+                manualLangOverride = manualSub,
+            )
+            selectSubtitleTrackInternal(chosen?.id)
+        }
     }
 
-    fun selectAudioTrack(track: PlayerAudioTrack) {
+    private fun applyAudioTrackInternal(track: PlayerAudioTrack) {
         if (track.isEmbedded && track.groupIndex >= 0 && track.trackIndex >= 0) {
-            val groups = exoPlayer.currentTracks.groups
+            val player = exoPlayerInstance ?: return
+            val groups = player.currentTracks.groups
             if (track.groupIndex < groups.size) {
                 val mediaGroup = groups[track.groupIndex].mediaTrackGroup
                 trackSelector.parameters = trackSelector.buildUponParameters()
                     .setPreferredAudioLanguage(track.languageCode)
+                    .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                    .setAllowAudioMixedSampleRateAdaptiveness(true)
+                    .setAllowAudioMixedChannelCountAdaptiveness(true)
+                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
                     .setOverrideForType(TrackSelectionOverride(mediaGroup, track.trackIndex))
                     .build()
             }
         }
         val updated = _state.value.audioTracks.map { it.copy(isSelected = it.id == track.id) }
         _state.value = _state.value.copy(audioTracks = updated)
+        updateBufferTelemetry()
+    }
+
+    fun selectAudioTrack(track: PlayerAudioTrack) {
+        autoAudioAppliedForVideoId = _state.value.currentVideo?.id
+        applyAudioTrackInternal(track)
     }
 
     fun selectSubtitleTrack(trackId: String?) {
+        autoSubAppliedForVideoId = _state.value.currentVideo?.id
+        selectSubtitleTrackInternal(trackId)
+    }
+
+    private fun selectSubtitleTrackInternal(trackId: String?) {
         if (trackId == null) {
             trackSelector.parameters = trackSelector.buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
@@ -541,6 +699,13 @@ class KinoPlayEngine(private val context: Context) {
         }
     }
 
+    fun toggleRepeatCurrentVideo(): Boolean {
+        val next = !_state.value.repeatCurrentVideo
+        exoPlayerInstance?.repeatMode = if (next) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        _state.value = _state.value.copy(repeatCurrentVideo = next)
+        return next
+    }
+
     fun cycleAspectMode(): VideoAspectMode {
         val next = when (_state.value.aspectMode) {
             VideoAspectMode.FIT -> VideoAspectMode.ZOOM
@@ -569,6 +734,7 @@ class KinoPlayEngine(private val context: Context) {
                 sleepTimerOption = option,
                 sleepTimerRemainingMs = totalMs,
             )
+            startProgressPolling()
         }
     }
 
@@ -578,24 +744,44 @@ class KinoPlayEngine(private val context: Context) {
             sleepTimerOption = SleepTimerOption.OFF,
             sleepTimerRemainingMs = null,
         )
+        stopProgressPollingIfIdle()
     }
 
     fun stopAndClear() {
         saveCurrentProgressNow()
-        clearSleepTimer()
-        exoPlayer.stop()
-        exoPlayer.clearMediaItems()
+        progressJob?.cancel()
+        progressJob = null
+        sleepTimerDeadlineMs = null
+        exoPlayerInstance?.apply {
+            stop()
+            clearMediaItems()
+        }
         activeCues = emptyList()
-        _state.value = ActivePlaybackState(bufferTelemetry = _state.value.bufferTelemetry)
+        val keepRepeat = _state.value.repeatCurrentVideo
+        _state.value = ActivePlaybackState(
+            bufferTelemetry = _state.value.bufferTelemetry,
+            repeatCurrentVideo = keepRepeat,
+        )
         runCatching {
             context.stopService(Intent(context, PlaybackService::class.java))
         }
     }
 
+    fun release() {
+        stopAndClear()
+        exoPlayerInstance?.let { player ->
+            player.removeListener(playerListener)
+            player.release()
+        }
+        exoPlayerInstance = null
+        trackSelectorInstance = null
+    }
+
     fun onAppBackgrounded() {
         if (!currentSettings.backgroundAudioEnabled) {
-            exoPlayer.pause()
-        } else if (exoPlayer.isPlaying) {
+            exoPlayerInstance?.pause()
+            stopProgressPollingIfIdle()
+        } else if (exoPlayerInstance?.isPlaying == true) {
             startPlaybackService()
             _state.value = _state.value.copy(isBackgroundServiceActive = true)
         }
@@ -603,6 +789,9 @@ class KinoPlayEngine(private val context: Context) {
 
     fun onAppForegrounded() {
         _state.value = _state.value.copy(isBackgroundServiceActive = false)
+        if (exoPlayerInstance?.isPlaying == true || sleepTimerDeadlineMs != null) {
+            startProgressPolling()
+        }
     }
 
     private fun startPlaybackService() {
@@ -613,68 +802,109 @@ class KinoPlayEngine(private val context: Context) {
 
     private fun saveCurrentProgressNow() {
         val video = _state.value.currentVideo ?: return
-        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val dur = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: video.durationMs
+        val player = exoPlayerInstance ?: return
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: video.durationMs
         onSaveProgress.value?.invoke(video.id, pos, dur)
     }
 
-    private fun updateBufferTelemetry() {
-        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-        val buffered = exoPlayer.bufferedPosition.coerceAtLeast(pos)
+    private fun buildBufferTelemetry(pos: Long, buffered: Long, player: ExoPlayer): BufferTelemetry {
         val ahead = (buffered - pos).coerceAtLeast(0L)
-        _state.value = _state.value.copy(
-            bufferTelemetry = BufferTelemetry(
-                bufferedPositionMs = buffered,
-                bufferedAheadMs = ahead,
-                bufferedPercent = exoPlayer.bufferedPercentage.coerceIn(0, 100),
-                isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING,
-                activeProfile = currentSettings.bufferProfile,
-                minBufferMs = currentSettings.minBufferMs,
-                maxBufferMs = currentSettings.maxBufferMs,
-                backBufferMs = currentSettings.backBufferMs,
-                playbackBufferMs = currentSettings.bufferForPlaybackMs,
-                cacheUsedBytes = 0L,
-            )
+        return BufferTelemetry(
+            bufferedPositionMs = buffered,
+            bufferedAheadMs = ahead,
+            bufferedPercent = player.bufferedPercentage.coerceIn(0, 100),
+            isBuffering = player.playbackState == Player.STATE_BUFFERING,
+            activeProfile = currentSettings.bufferProfile,
+            minBufferMs = currentSettings.minBufferMs,
+            maxBufferMs = currentSettings.maxBufferMs,
+            backBufferMs = currentSettings.backBufferMs,
+            playbackBufferMs = currentSettings.bufferForPlaybackMs,
+            cacheUsedBytes = 0L,
         )
     }
 
+    private fun updateBufferTelemetry() {
+        val player = exoPlayerInstance ?: return
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        val buffered = player.bufferedPosition.coerceAtLeast(pos)
+        val nextTelemetry = buildBufferTelemetry(pos, buffered, player)
+        if (_state.value.bufferTelemetry != nextTelemetry) {
+            _state.value = _state.value.copy(bufferTelemetry = nextTelemetry)
+        }
+    }
+
+    private fun stopProgressPollingIfIdle() {
+        val playing = exoPlayerInstance?.isPlaying == true
+        if (!playing && sleepTimerDeadlineMs == null) {
+            progressJob?.cancel()
+            progressJob = null
+        }
+    }
+
     private fun startProgressPolling() {
-        progressJob?.cancel()
+        if (progressJob?.isActive == true) return
         progressJob = scope.launch {
             var tickCount = 0
             while (isActive) {
-                if (_state.value.currentVideo != null) {
-                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    val dur = exoPlayer.duration.takeIf { it > 0L && it != C.TIME_UNSET }
-                        ?: _state.value.currentVideo?.durationMs ?: 0L
-                    val cue = SubtitleParser.findActiveCue(activeCues, pos, _state.value.subtitleOffsetMs)
+                val player = exoPlayerInstance
+                val prev = _state.value
+                val shouldRun = player != null && prev.currentVideo != null &&
+                    (player.isPlaying || sleepTimerDeadlineMs != null)
+                if (!shouldRun) {
+                    progressJob = null
+                    break
+                }
 
-                    var remainingSleepMs = _state.value.sleepTimerRemainingMs
-                    val deadline = sleepTimerDeadlineMs
-                    if (deadline != null) {
-                        val left = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
-                        if (left <= 0L) {
-                            exoPlayer.pause()
-                            clearSleepTimer()
-                            onSleepTimerExpired.value?.invoke()
-                            remainingSleepMs = null
-                        } else {
-                            remainingSleepMs = left
-                        }
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+                    ?: prev.currentVideo.durationMs
+                val cueText = if (activeCues.isNotEmpty()) {
+                    SubtitleParser.findActiveCue(activeCues, pos, prev.subtitleOffsetMs)?.text
+                } else null
+
+                var remainingSleepMs = prev.sleepTimerRemainingMs
+                val deadline = sleepTimerDeadlineMs
+                if (deadline != null) {
+                    val left = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+                    if (left <= 0L) {
+                        player.pause()
+                        sleepTimerDeadlineMs = null
+                        onSleepTimerExpired.value?.invoke()
+                        remainingSleepMs = null
+                    } else {
+                        remainingSleepMs = left
                     }
+                }
 
-                    _state.value = _state.value.copy(
+                val buffered = player.bufferedPosition.coerceAtLeast(pos)
+                val telemetry = buildBufferTelemetry(pos, buffered, player)
+
+                val nextSleepOption = if (deadline != null && remainingSleepMs == null) {
+                    SleepTimerOption.OFF
+                } else prev.sleepTimerOption
+
+                // Emit a single coalesced state update only when something actually changed
+                if (prev.currentPositionMs != pos ||
+                    prev.durationMs != dur ||
+                    prev.activeSubtitleCue != cueText ||
+                    prev.sleepTimerRemainingMs != remainingSleepMs ||
+                    prev.sleepTimerOption != nextSleepOption ||
+                    prev.bufferTelemetry != telemetry
+                ) {
+                    _state.value = prev.copy(
                         currentPositionMs = pos,
                         durationMs = dur,
-                        activeSubtitleCue = cue?.text,
+                        activeSubtitleCue = cueText,
+                        sleepTimerOption = nextSleepOption,
                         sleepTimerRemainingMs = remainingSleepMs,
+                        bufferTelemetry = telemetry,
                     )
-                    updateBufferTelemetry()
+                }
 
-                    tickCount++
-                    if (tickCount % 20 == 0 && exoPlayer.isPlaying) {
-                        saveCurrentProgressNow()
-                    }
+                tickCount++
+                if (tickCount % 20 == 0 && player.isPlaying) {
+                    saveCurrentProgressNow()
                 }
                 delay(250L)
             }

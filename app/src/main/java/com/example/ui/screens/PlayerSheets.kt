@@ -445,8 +445,13 @@ fun BufferInspectorSheet(
                         .padding(14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    val startLabel = if (telemetry.playbackBufferMs < 1_000) {
+                        "${telemetry.playbackBufferMs}ms"
+                    } else {
+                        String.format("%.1fs", telemetry.playbackBufferMs / 1000f)
+                    }
+                    MetricCol("Start Buffer", startLabel)
                     MetricCol("Buffered Ahead", String.format("%.1fs", telemetry.bufferedAheadMs / 1000f))
-                    MetricCol("Range", "${telemetry.minBufferMs / 1000}s–${telemetry.maxBufferMs / 1000}s")
                     MetricCol("Back Buffer", "${telemetry.backBufferMs / 1000}s")
                 }
             }

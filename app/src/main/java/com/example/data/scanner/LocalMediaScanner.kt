@@ -52,8 +52,25 @@ data class MediaScanResult(
 
 object LocalMediaScanner {
 
-    private val thumbnailCache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+    private val maxCacheBytes: Int = run {
+        val maxMem = Runtime.getRuntime().maxMemory().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        (maxMem / 12).coerceIn(4 * 1024 * 1024, 16 * 1024 * 1024)
+    }
+
+    private val thumbnailCache = object : LruCache<String, Bitmap>(maxCacheBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+
+    fun clearThumbnailCache() {
+        thumbnailCache.evictAll()
+    }
+
+    fun trimMemory(critical: Boolean) {
+        if (critical) {
+            thumbnailCache.evictAll()
+        } else {
+            thumbnailCache.trimToSize(maxCacheBytes / 2)
+        }
     }
 
     suspend fun scanAllDeviceVideos(context: Context): List<ScannedLocalVideo> {
@@ -273,7 +290,7 @@ object LocalMediaScanner {
             val bitmap = runCatching {
                 val uri = Uri.parse(uriString)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    context.contentResolver.loadThumbnail(uri, Size(480, 270), null)
+                    context.contentResolver.loadThumbnail(uri, Size(320, 180), null)
                 } else {
                     val retriever = MediaMetadataRetriever()
                     try {

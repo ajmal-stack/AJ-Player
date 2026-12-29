@@ -46,4 +46,10 @@
     <string name="youtube_playlist_videos_title">Playlist Videos</string>
     <string name="youtube_playlist_loading">Loading playlist videos…</string>
     <string name="cd_now_playing">Now playing</string>
+    <string name="cd_repeat_video">Toggle repeat current video</string>
+    <string name="cd_seek_back_dynamic">Rewind %1$d seconds</string>
+    <string name="cd_seek_forward_dynamic">Forward %1$d seconds</string>
+    <string name="action_clear_cache">Clear Cache</string>
+    <string name="label_theme_mode">Theme</string>
+    <string name="label_seek_duration">Seek Duration</string>
 </resources>

@@ -34,9 +34,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import android.util.LruCache
 import org.json.JSONArray
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
 
 data class YouTubePlaylistEntry(
     val index: Int,
@@ -106,9 +106,17 @@ class YouTubePlayerController(private val appContext: Context) {
     private var serviceStartedForSession: Boolean = false
 
     private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val metadataCache = ConcurrentHashMap<String, YouTubeOEmbedMeta>()
+    private val metadataCache = LruCache<String, YouTubeOEmbedMeta>(200)
     private var playlistFetchJob: Job? = null
     private var lastPlaylistSignature: String = ""
+
+    fun clearMetadataCache() {
+        metadataCache.evictAll()
+    }
+
+    fun trimCaches() {
+        metadataCache.trimToSize(50)
+    }
 
     private val audioFocusHelper = YouTubeAudioFocusHelper(
         context = appContext,
@@ -147,7 +155,9 @@ class YouTubePlayerController(private val appContext: Context) {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            keepAliveInBackground = _state.value.backgroundAudioAllowed && _state.value.activeItem != null
+            keepAliveInBackground = _state.value.backgroundAudioAllowed &&
+                _state.value.activeItem != null &&
+                (_state.value.isPlaying || _state.value.isBuffering)
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -165,16 +175,24 @@ class YouTubePlayerController(private val appContext: Context) {
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return false
+                    val scheme = uri.scheme?.lowercase().orEmpty()
+                    if (scheme != "https") {
+                        // Block non-HTTPS navigations inside WebView; allow safe external HTTP links only
+                        if (scheme == "http") {
+                            openExternalUrl(uri.toString())
+                        }
+                        return true
+                    }
                     val host = uri.host?.lowercase().orEmpty()
                     val isAllowedEmbed = host == originHost.lowercase() ||
-                        host.endsWith("youtube.com") ||
-                        host.endsWith("youtube-nocookie.com") ||
-                        host.endsWith("googlevideo.com") ||
-                        host.endsWith("ytimg.com") ||
-                        host.endsWith("google.com")
+                        isDomainOrSubdomain(host, "youtube.com") ||
+                        isDomainOrSubdomain(host, "youtube-nocookie.com") ||
+                        isDomainOrSubdomain(host, "googlevideo.com") ||
+                        isDomainOrSubdomain(host, "ytimg.com") ||
+                        isDomainOrSubdomain(host, "google.com")
                     return if (isAllowedEmbed && uri.path?.startsWith("/embed") == true) {
                         false
-                    } else if (!isAllowedEmbed || uri.path?.startsWith("/watch") == true || uri.host == "youtu.be") {
+                    } else if (!isAllowedEmbed || uri.path?.startsWith("/watch") == true || host == "youtu.be") {
                         openExternalUrl(uri.toString())
                         true
                     } else {
@@ -389,37 +407,50 @@ class YouTubePlayerController(private val appContext: Context) {
         if (active && allowed) {
             wasPlayingBeforeBackground = _state.value.isPlaying
             syncKeepAliveFlag()
-            // Throttle JS polling interval in background (500ms -> 2000ms) to cut CPU/battery drain
-            runJs("try { if (window.setPollingInterval) setPollingInterval(2000); } catch(e) {}")
+            // Throttle JS polling when playing in background; stop completely when paused
             if (_state.value.isPlaying || _state.value.isBuffering) {
+                runJs("try { if (window.setPollingInterval) setPollingInterval(2000); } catch(e) {}")
                 audioFocusHelper.registerNoisyReceiver()
                 if (!serviceStartedForSession) {
                     serviceStartedForSession = true
                     YouTubePlaybackService.startOrUpdate(appContext)
                 }
+            } else {
+                runJs("try { if (window.stopProgressLoop) stopProgressLoop(); } catch(e) {}")
             }
         } else if (active) {
             // Background audio not authorized: pause cleanly and avoid holding resources
             pause()
             serviceStartedForSession = false
             YouTubePlaybackService.stop(appContext)
+            runJs("try { if (window.stopProgressLoop) stopProgressLoop(); } catch(e) {}")
         }
     }
 
     private fun syncKeepAliveFlag() {
-        val keepAlive = _state.value.backgroundAudioAllowed && _state.value.activeItem != null
+        val st = _state.value
+        val keepAlive = st.backgroundAudioAllowed &&
+            st.activeItem != null &&
+            (st.isPlaying || st.isBuffering || !st.isInBackground)
         mainHandler.post {
             webView?.keepAliveInBackground = keepAlive
         }
     }
 
     fun openExternalUrl(url: String) {
+        val parsed = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        val scheme = parsed.scheme?.lowercase().orEmpty()
+        if (scheme != "https" && scheme != "http") return
         runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             appContext.startActivity(intent)
         }
+    }
+
+    private fun isDomainOrSubdomain(host: String, domain: String): Boolean {
+        return host == domain || host.endsWith(".$domain")
     }
 
     fun destroy() {
@@ -530,13 +561,20 @@ class YouTubePlayerController(private val appContext: Context) {
                   } catch (e) {}
                 }
 
+                function stopProgressLoop() {
+                  if (progressTimer) {
+                    clearInterval(progressTimer);
+                    progressTimer = null;
+                  }
+                }
+
                 function setPollingInterval(ms) {
                   pollIntervalMs = ms;
                   startProgressLoop();
                 }
 
                 function startProgressLoop() {
-                  if (progressTimer) clearInterval(progressTimer);
+                  stopProgressLoop();
                   progressTimer = setInterval(function() {
                     if (!player || !window.AJYouTubeBridge) return;
                     try {
@@ -607,7 +645,10 @@ class YouTubePlayerController(private val appContext: Context) {
             val orderedIndices = buildList(videoIds.size) {
                 for (i in startIndex until videoIds.size) add(i)
                 for (i in 0 until startIndex) add(i)
-            }.filter { idx -> metadataCache[videoIds[idx]] == null || metadataCache[videoIds[idx]]?.authorName.isNullOrBlank() }
+            }.filter { idx ->
+                val cached = metadataCache.get(videoIds[idx])
+                cached == null || cached.authorName.isBlank()
+            }
 
             if (orderedIndices.isEmpty()) return@launch
 
@@ -620,7 +661,7 @@ class YouTubePlayerController(private val appContext: Context) {
                             val vid = videoIds[idx]
                             val meta = YouTubeRepository.fetchOEmbedMeta("https://www.youtube.com/watch?v=$vid")
                             if (meta != null) {
-                                metadataCache[vid] = meta
+                                metadataCache.put(vid, meta)
                                 idx to meta
                             } else {
                                 null
@@ -689,10 +730,17 @@ class YouTubePlayerController(private val appContext: Context) {
                     )
                 }
                 if (isPlaying && current.backgroundAudioAllowed && current.activeItem != null) {
+                    syncKeepAliveFlag()
                     audioFocusHelper.registerNoisyReceiver()
+                    runJs("try { if (window.startProgressLoop) startProgressLoop(); } catch(e) {}")
                     if (!serviceStartedForSession) {
                         serviceStartedForSession = true
                         YouTubePlaybackService.startOrUpdate(appContext)
+                    }
+                } else if (!isPlaying && !isBuffering) {
+                    syncKeepAliveFlag()
+                    if (current.isInBackground) {
+                        runJs("try { if (window.stopProgressLoop) stopProgressLoop(); } catch(e) {}")
                     }
                 }
                 if (!isPlaying && stateCode == 2 && current.isInBackground && current.backgroundAudioAllowed && wasPlayingBeforeBackground) {
@@ -747,7 +795,7 @@ class YouTubePlayerController(private val appContext: Context) {
 
                 val currentState = _state.value
                 val entries = parsedIds.mapIndexed { idx, vid ->
-                    val cached = metadataCache[vid]
+                    val cached = metadataCache.get(vid)
                     val liveTitle = currentState.currentVideoTitle?.takeIf {
                         it.isNotBlank() && (vid == currentState.currentVideoId || idx == currentState.playlistIndex)
                     }
@@ -800,12 +848,15 @@ class YouTubePlayerController(private val appContext: Context) {
                 val currentItem = _state.value.activeItem
                 val cleanedTitle = title.trim()
                 if (YouTubeUrlParser.isSafeVideoId(videoId) && cleanedTitle.isNotEmpty()) {
-                    val prev = metadataCache[videoId]
+                    val prev = metadataCache.get(videoId)
                     if (prev == null || prev.title.isBlank()) {
-                        metadataCache[videoId] = YouTubeOEmbedMeta(
-                            title = cleanedTitle,
-                            authorName = prev?.authorName.orEmpty(),
-                            thumbnailUrl = prev?.thumbnailUrl ?: YouTubeUrlParser.thumbnailUrlForVideo(videoId),
+                        metadataCache.put(
+                            videoId,
+                            YouTubeOEmbedMeta(
+                                title = cleanedTitle,
+                                authorName = prev?.authorName.orEmpty(),
+                                thumbnailUrl = prev?.thumbnailUrl ?: YouTubeUrlParser.thumbnailUrlForVideo(videoId),
+                            ),
                         )
                     }
                 }

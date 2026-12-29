@@ -1,22 +1,29 @@
 package com.example.ui
 
+import android.app.Application
 import android.content.IntentSender
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import coil.imageLoader
 import com.example.AppContainer
 import com.example.data.DeleteVideoResult
 import com.example.data.db.SubtitleEntity
 import com.example.data.db.VideoEntity
 import com.example.data.db.YouTubeItemEntity
 import com.example.data.model.AppTab
+import com.example.data.model.AppThemeMode
 import com.example.data.model.BufferProfile
 import com.example.data.model.PlayerAudioTrack
 import com.example.data.model.PlayerSettingsState
 import com.example.data.model.SleepTimerOption
+import com.example.data.model.formatBytes
+import com.example.data.scanner.LocalMediaScanner
+import com.example.data.youtube.YouTubeUrlParser
 import com.example.player.ActivePlaybackState
 import com.example.player.YouTubePlaybackState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,9 +31,13 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 data class MainUiState(
     val selectedTab: AppTab = AppTab.LIBRARY,
@@ -39,6 +50,7 @@ data class MainUiState(
     val isPlayerExpanded: Boolean = false,
     val offlineSubtitleBytes: Long = 0L,
     val offlineSubtitleCount: Int = 0,
+    val cacheSizeBytes: Long = 0L,
     val isAddingYouTube: Boolean = false,
     val youTubeInputError: String? = null,
     val toastMessage: String? = null,
@@ -82,13 +94,15 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
     val playbackState: StateFlow<ActivePlaybackState> = playerEngine.state
     val youTubeState: StateFlow<YouTubePlaybackState> = youTubeController.state
 
-    val totalVideoBytes: StateFlow<Long> = allVideos.combine(allSubtitles) { videos, _ ->
-        videos.sumOf { it.estimatedSizeBytes }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
+    val totalVideoBytes: StateFlow<Long> = allVideos
+        .map { videos -> videos.sumOf { it.estimatedSizeBytes } }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
 
     val pendingSyncCount: StateFlow<Int> = allVideos.combine(allSubtitles) { videos, subs ->
         videos.count { it.syncStatus == "PENDING" } + subs.count { !it.isSyncedOffline }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+    }.distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     init {
         viewModelScope.launch {
@@ -97,7 +111,10 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
         }
         viewModelScope.launch {
             prefs.settingsFlow.collect { latest ->
-                playerEngine.applySettings(latest, rebuildBufferEngine = false)
+                playerEngine.applySettings(
+                    settings = latest,
+                    rebuildBufferEngine = playbackState.value.currentVideo == null,
+                )
                 youTubeController.setBackgroundAudioAllowed(latest.youtubeBackgroundEnabled)
             }
         }
@@ -278,8 +295,24 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
         _uiState.value = _uiState.value.copy(isPlayerExpanded = false)
     }
 
+    fun handleSharedText(rawText: String?) {
+        val parsed = YouTubeUrlParser.extractSupportedLink(rawText)
+        if (parsed == null) {
+            showToast("Unsupported link. Share a YouTube video or playlist URL.")
+            return
+        }
+        _uiState.value = _uiState.value.copy(selectedTab = AppTab.YOUTUBE, youTubeInputError = null)
+        addYouTubeUrl(parsed.normalizedUrl, playImmediately = true)
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        viewModelScope.launch { prefs.setThemeMode(mode) }
+    }
+
     fun toggleDarkMode() {
-        viewModelScope.launch { prefs.setDarkMode(!settings.value.darkMode) }
+        val current = settings.value.themeMode
+        val next = if (current == AppThemeMode.LIGHT) AppThemeMode.DARK else AppThemeMode.LIGHT
+        viewModelScope.launch { prefs.setThemeMode(next) }
     }
 
     fun setDarkMode(enabled: Boolean) {
@@ -288,6 +321,18 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setDefaultSpeed(speed: Float) {
         viewModelScope.launch { prefs.setDefaultSpeed(speed) }
+    }
+
+    fun setSeekDurationSeconds(seconds: Int) {
+        viewModelScope.launch {
+            prefs.setSeekDurationSeconds(seconds)
+            showToast("Seek duration set to ${seconds}s")
+        }
+    }
+
+    fun toggleRepeatCurrentVideo() {
+        val enabled = playerEngine.toggleRepeatCurrentVideo()
+        showToast(if (enabled) "Repeat current video: On" else "Repeat current video: Off")
     }
 
     fun setActivePlaybackSpeed(speed: Float) {
@@ -374,6 +419,10 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { prefs.setPreferredSubtitleLanguage(code) }
     }
 
+    fun setAutoSelectPreferredTracks(enabled: Boolean) {
+        viewModelScope.launch { prefs.setAutoSelectPreferredTracks(enabled) }
+    }
+
     fun setSubtitleAppearance(fontSizeSp: Float, bgOpacity: Float) {
         viewModelScope.launch { prefs.setSubtitleAppearance(fontSizeSp, bgOpacity) }
     }
@@ -381,7 +430,10 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
     fun selectAudioTrack(track: PlayerAudioTrack) {
         playerEngine.selectAudioTrack(track)
         playbackState.value.currentVideo?.let { video ->
-            viewModelScope.launch { repo.saveAudioLanguage(video.id, track.languageCode) }
+            viewModelScope.launch {
+                prefs.markManualAudioSelection(video.id)
+                repo.saveAudioLanguage(video.id, track.languageCode)
+            }
         }
     }
 
@@ -394,6 +446,7 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
             playbackState.value.subtitleTracks.firstOrNull { it.id == trackId }?.languageCode ?: "en"
         }
         viewModelScope.launch {
+            prefs.markManualSubtitleSelection(video.id)
             repo.saveSubtitlePrefs(video.id, lang, playbackState.value.subtitleOffsetMs)
         }
     }
@@ -545,10 +598,51 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun refreshStorageStats() {
-        _uiState.value = _uiState.value.copy(
-            offlineSubtitleBytes = repo.getTotalOfflineStorageBytes(),
-            offlineSubtitleCount = repo.getOfflineSubtitleCount(),
-        )
+        viewModelScope.launch {
+            val subBytes = repo.getTotalOfflineStorageBytes()
+            val subCount = repo.getOfflineSubtitleCount()
+            val cacheBytes = withContext(Dispatchers.IO) {
+                computeDirBytes(container.application.cacheDir)
+            }
+            _uiState.value = _uiState.value.copy(
+                offlineSubtitleBytes = subBytes,
+                offlineSubtitleCount = subCount,
+                cacheSizeBytes = cacheBytes,
+            )
+        }
+    }
+
+    fun clearAppCache() {
+        viewModelScope.launch {
+            val beforeBytes = withContext(Dispatchers.IO) {
+                computeDirBytes(container.application.cacheDir)
+            }
+            withContext(Dispatchers.IO) {
+                // Only clear ephemeral cache files; never touch offline_subtitles, Room DB, DataStore, or device media.
+                container.application.cacheDir.listFiles()?.forEach { child ->
+                    runCatching { child.deleteRecursively() }
+                }
+            }
+            LocalMediaScanner.clearThumbnailCache()
+            youTubeController.clearMetadataCache()
+            runCatching { container.application.imageLoader.memoryCache?.clear() }
+            val afterBytes = withContext(Dispatchers.IO) {
+                computeDirBytes(container.application.cacheDir)
+            }
+            _uiState.value = _uiState.value.copy(cacheSizeBytes = afterBytes)
+            val freed = (beforeBytes - afterBytes).coerceAtLeast(0L)
+            showToast(
+                if (freed > 0L) "Cleared ${formatBytes(freed)} cache"
+                else "App cache cleared"
+            )
+        }
+    }
+
+    private fun computeDirBytes(dir: File?): Long {
+        if (dir == null || !dir.exists()) return 0L
+        return runCatching {
+            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }.getOrDefault(0L)
     }
 
     fun showToast(message: String) {

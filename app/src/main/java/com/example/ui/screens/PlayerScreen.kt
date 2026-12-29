@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.provider.Settings as AndroidSettings
 import android.util.TypedValue
@@ -47,6 +48,8 @@ import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Forward30
+import androidx.compose.material.icons.rounded.Forward5
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Lock
@@ -55,7 +58,11 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Replay30
+import androidx.compose.material.icons.rounded.Replay5
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -77,6 +84,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +96,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -138,6 +147,7 @@ fun PlayerScreen(
     onResetSubtitleOffset: () -> Unit,
     onImportSubtitle: () -> Unit,
     onToggleAudioOnly: (Boolean) -> Unit,
+    onToggleRepeat: () -> Unit,
     onCycleAspectMode: () -> Unit,
     onSelectSleepTimer: (SleepTimerOption) -> Unit,
     onSelectBufferProfile: (BufferProfile) -> Unit,
@@ -146,6 +156,8 @@ fun PlayerScreen(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val configuration = LocalConfiguration.current
+    val isCurrentlyLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
@@ -185,7 +197,7 @@ fun PlayerScreen(
         activity?.window?.attributes?.screenBrightness ?: -1f
     }
 
-    // True immersive fullscreen while player is visible, restoring system bars and brightness on exit
+    // True immersive fullscreen while player is visible; restore system bars, brightness, and auto-rotation on exit
     DisposableEffect(activity) {
         val window = activity?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
@@ -198,6 +210,7 @@ fun PlayerScreen(
                 attrs.screenBrightness = originalWindowBrightness
                 win.attributes = attrs
             }
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 
@@ -215,12 +228,13 @@ fun PlayerScreen(
         }
     }
 
+    val exitPlayer: () -> Unit = {
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        onBack()
+    }
+
     BackHandler {
-        if (activity?.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        } else {
-            onBack()
-        }
+        exitPlayer()
     }
 
     val anySheetOpen = showSpeedSheet || showAudioSheet || showSubSheet || showBufferSheet || showSleepSheet
@@ -240,6 +254,11 @@ fun PlayerScreen(
 
     val video = state.currentVideo ?: return
     val duration = state.durationMs.coerceAtLeast(1L)
+    val seekSec = settings.seekDurationSeconds
+    val currentSeekSec by rememberUpdatedState(seekSec)
+    val currentOnSeekBy by rememberUpdatedState(onSeekBy)
+    val currentOnTogglePlayPause by rememberUpdatedState(onTogglePlayPause)
+    val currentIsPlaying by rememberUpdatedState(state.isPlaying)
     val displayPos = if (isScrubbing) (scrubValue * duration).toLong() else state.currentPositionMs
     val bufferedFraction = (state.bufferTelemetry.bufferedPositionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
     val selectedAudio = state.audioTracks.firstOrNull { it.isSelected }
@@ -267,18 +286,30 @@ fun PlayerScreen(
                     onTap = { controlsVisible = !controlsVisible },
                     onDoubleTap = { offset ->
                         if (!isLocked) {
-                            if (offset.x < size.width / 2f) {
-                                onSeekBy(-10_000L)
-                                seekFlashText = "−10s"
-                            } else {
-                                onSeekBy(10_000L)
-                                seekFlashText = "+10s"
+                            val sec = currentSeekSec
+                            val deltaMs = sec * 1000L
+                            val leftEdge = size.width / 3f
+                            val rightEdge = size.width * 2f / 3f
+                            when {
+                                offset.x < leftEdge -> {
+                                    currentOnSeekBy(-deltaMs)
+                                    seekFlashText = "−${sec}s"
+                                }
+                                offset.x > rightEdge -> {
+                                    currentOnSeekBy(deltaMs)
+                                    seekFlashText = "+${sec}s"
+                                }
+                                else -> {
+                                    val wasPlaying = currentIsPlaying
+                                    currentOnTogglePlayPause()
+                                    seekFlashText = if (wasPlaying) "Paused" else "Playing"
+                                }
                             }
                         }
                     },
                 )
             }
-            .pointerInput(isLocked, maxVolume, duration, state.currentPositionMs) {
+            .pointerInput(isLocked, maxVolume, duration) {
                 val slop = viewConfiguration.touchSlop
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -379,21 +410,25 @@ fun PlayerScreen(
                     if (view.resizeMode != resizeMode) {
                         view.resizeMode = resizeMode
                     }
-                    // Apply user's custom subtitle appearance to embedded tracks as well
-                    view.subtitleView?.apply {
-                        setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, settings.subtitleFontSizeSp)
-                        val bgAlpha = (settings.subtitleBackgroundOpacity * 255).roundToInt().coerceIn(0, 255)
-                        val bgColor = android.graphics.Color.argb(bgAlpha, 0, 0, 0)
-                        setStyle(
-                            CaptionStyleCompat(
-                                android.graphics.Color.WHITE,
-                                bgColor,
-                                android.graphics.Color.TRANSPARENT,
-                                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                                android.graphics.Color.BLACK,
-                                null,
+                    // Apply user's custom subtitle appearance only when values change
+                    val styleKey = "${settings.subtitleFontSizeSp}_${settings.subtitleBackgroundOpacity}"
+                    if (view.tag != styleKey) {
+                        view.tag = styleKey
+                        view.subtitleView?.apply {
+                            setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, settings.subtitleFontSizeSp)
+                            val bgAlpha = (settings.subtitleBackgroundOpacity * 255).roundToInt().coerceIn(0, 255)
+                            val bgColor = android.graphics.Color.argb(bgAlpha, 0, 0, 0)
+                            setStyle(
+                                CaptionStyleCompat(
+                                    android.graphics.Color.WHITE,
+                                    bgColor,
+                                    android.graphics.Color.TRANSPARENT,
+                                    CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                                    android.graphics.Color.BLACK,
+                                    null,
+                                )
                             )
-                        )
+                        }
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
@@ -509,25 +544,25 @@ fun PlayerScreen(
             modifier = Modifier.align(Alignment.Center),
         ) {
             Surface(
-                color = Color.Black.copy(alpha = 0.78f),
-                shape = RoundedCornerShape(18.dp),
+                color = Color.Black.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.testTag("horizontal_seek_hud"),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 14.dp),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
                         imageVector = if (horizontalSeekDeltaMs >= 0L) Icons.Rounded.FastForward else Icons.Rounded.FastRewind,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(26.dp),
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
                     )
                     Column {
                         Text(
                             text = "${formatDuration(horizontalSeekTargetMs)} / ${formatDuration(duration)}",
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleSmall,
                             color = Color.White,
                         )
                         Text(
@@ -652,57 +687,17 @@ fun PlayerScreen(
                     )
                     .windowInsetsPadding(WindowInsets.safeDrawing),
             ) {
-                // Top Bar
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                // Top Bar (2 clean rows in portrait so title/metadata never squeeze; single row in landscape)
+                val topActionIcons: @Composable () -> Unit = {
                     IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("player_back_button"),
+                        onClick = onToggleRepeat,
+                        modifier = Modifier.testTag("player_repeat_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back),
-                            tint = Color.White,
+                            imageVector = if (state.repeatCurrentVideo) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                            contentDescription = stringResource(R.string.cd_repeat_video),
+                            tint = if (state.repeatCurrentVideo) MaterialTheme.colorScheme.primary else Color.White,
                         )
-                    }
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = video.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = video.category.ifBlank { "OFFLINE" },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.secondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "• Buf +${String.format("%.1fs", state.bufferTelemetry.bufferedAheadMs / 1000f)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.75f),
-                            )
-                            if (sleepBadgeLabel != null) {
-                                Text(
-                                    text = "• Sleep $sleepBadgeLabel",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
                     }
 
                     IconButton(
@@ -720,67 +715,151 @@ fun PlayerScreen(
                         onClick = { isLocked = true },
                         modifier = Modifier.testTag("player_lock_button"),
                     ) {
-                        Icon(Icons.Rounded.Lock, contentDescription = stringResource(R.string.cd_lock_controls), tint = Color.White)
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = stringResource(R.string.cd_lock_controls),
+                            tint = Color.White,
+                        )
                     }
 
                     IconButton(
                         onClick = onEnterPip,
                         modifier = Modifier.testTag("player_pip_button"),
                     ) {
-                        Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = stringResource(R.string.cd_pip), tint = Color.White)
+                        Icon(
+                            imageVector = Icons.Rounded.PictureInPictureAlt,
+                            contentDescription = stringResource(R.string.cd_pip),
+                            tint = Color.White,
+                        )
                     }
 
                     IconButton(
                         onClick = {
                             if (activity != null) {
-                                activity.requestedOrientation =
-                                    if (activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
-                                        ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                    } else {
-                                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                    }
+                                activity.requestedOrientation = if (isCurrentlyLandscape) {
+                                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                } else {
+                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                }
                             }
                         },
                         modifier = Modifier.testTag("player_orientation_button"),
                     ) {
-                        Icon(Icons.Rounded.ScreenRotation, contentDescription = stringResource(R.string.cd_fullscreen), tint = Color.White)
+                        Icon(
+                            imageVector = Icons.Rounded.ScreenRotation,
+                            contentDescription = stringResource(R.string.cd_fullscreen),
+                            tint = Color.White,
+                        )
                     }
                 }
 
-                // Subtle gesture hint pills when controls are visible
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Rounded.BrightnessHigh,
-                            contentDescription = "Swipe left side for brightness",
-                            tint = Color.White.copy(alpha = 0.36f),
-                            modifier = Modifier.size(16.dp),
-                        )
+                val titleMetadataBlock: @Composable (Modifier) -> Unit = { blockModifier ->
+                    Column(modifier = blockModifier) {
                         Text(
-                            text = "Bright",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.36f),
+                            text = video.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = video.category.ifBlank { "OFFLINE" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Text(
+                                text = "• Buf +${String.format("%.1fs", state.bufferTelemetry.bufferedAheadMs / 1000f)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.75f),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            if (state.repeatCurrentVideo) {
+                                Text(
+                                    text = "• Repeat",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (sleepBadgeLabel != null) {
+                                Text(
+                                    text = "• Sleep $sleepBadgeLabel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
                     }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
-                            contentDescription = "Swipe right side for volume",
-                            tint = Color.White.copy(alpha = 0.36f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "Vol",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.36f),
-                        )
+                }
+
+                if (isCurrentlyLandscape) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(
+                            onClick = exitPlayer,
+                            modifier = Modifier.testTag("player_back_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.cd_back),
+                                tint = Color.White,
+                            )
+                        }
+                        titleMetadataBlock(Modifier.weight(1f))
+                        topActionIcons()
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = exitPlayer,
+                                modifier = Modifier.testTag("player_back_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = stringResource(R.string.cd_back),
+                                    tint = Color.White,
+                                )
+                            }
+                            titleMetadataBlock(
+                                Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            topActionIcons()
+                        }
                     }
                 }
 
@@ -804,7 +883,7 @@ fun PlayerScreen(
                     }
 
                     IconButton(
-                        onClick = { onSeekBy(-10_000L) },
+                        onClick = { onSeekBy(-(seekSec * 1000L)) },
                         modifier = Modifier
                             .size(52.dp)
                             .clip(CircleShape)
@@ -812,8 +891,8 @@ fun PlayerScreen(
                             .testTag("player_rewind_10"),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Replay10,
-                            contentDescription = stringResource(R.string.cd_seek_back),
+                            imageVector = seekBackIcon(seekSec),
+                            contentDescription = stringResource(R.string.cd_seek_back_dynamic, seekSec),
                             tint = Color.White,
                             modifier = Modifier.size(28.dp),
                         )
@@ -846,7 +925,7 @@ fun PlayerScreen(
                     }
 
                     IconButton(
-                        onClick = { onSeekBy(10_000L) },
+                        onClick = { onSeekBy(seekSec * 1000L) },
                         modifier = Modifier
                             .size(52.dp)
                             .clip(CircleShape)
@@ -854,8 +933,8 @@ fun PlayerScreen(
                             .testTag("player_forward_10"),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Forward10,
-                            contentDescription = stringResource(R.string.cd_seek_forward),
+                            imageVector = seekForwardIcon(seekSec),
+                            contentDescription = stringResource(R.string.cd_seek_forward_dynamic, seekSec),
                             tint = Color.White,
                             modifier = Modifier.size(28.dp),
                         )
@@ -941,11 +1020,6 @@ fun PlayerScreen(
                             color = Color.White,
                         )
                         Text(
-                            text = "Swipe horizontally to seek",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.45f),
-                        )
-                        Text(
                             text = formatDuration(duration),
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White.copy(alpha = 0.78f),
@@ -968,7 +1042,7 @@ fun PlayerScreen(
                         )
                         PlayerHudChip(
                             icon = Icons.Rounded.GraphicEq,
-                            label = selectedAudio?.languageCode?.uppercase() ?: "AUD",
+                            label = selectedAudio?.languageCode?.uppercase()?.takeIf { it != "UND" } ?: "AUD",
                             active = state.audioTracks.size > 1,
                             onClick = { showAudioSheet = true },
                             testTag = "player_audio_chip",
@@ -1059,27 +1133,27 @@ private fun VerticalGestureHud(
     testTag: String,
 ) {
     Surface(
-        color = Color.Black.copy(alpha = 0.72f),
-        shape = RoundedCornerShape(20.dp),
+        color = Color.Black.copy(alpha = 0.68f),
+        shape = RoundedCornerShape(18.dp),
         modifier = Modifier.testTag(testTag),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = accentColor,
-                modifier = Modifier.size(22.dp),
+                modifier = Modifier.size(20.dp),
             )
             Box(
                 modifier = Modifier
-                    .width(6.dp)
-                    .height(128.dp)
+                    .width(5.dp)
+                    .height(112.dp)
                     .clip(RoundedCornerShape(3.dp))
-                    .background(Color.White.copy(alpha = 0.22f)),
+                    .background(Color.White.copy(alpha = 0.2f)),
                 contentAlignment = Alignment.BottomCenter,
             ) {
                 Box(
@@ -1130,7 +1204,23 @@ private fun PlayerHudChip(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = if (active) MaterialTheme.colorScheme.primary else Color.White,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }
+}
+
+internal fun seekBackIcon(seconds: Int): ImageVector = when (seconds) {
+    5 -> Icons.Rounded.Replay5
+    30 -> Icons.Rounded.Replay30
+    15 -> Icons.Rounded.FastRewind
+    else -> Icons.Rounded.Replay10
+}
+
+internal fun seekForwardIcon(seconds: Int): ImageVector = when (seconds) {
+    5 -> Icons.Rounded.Forward5
+    30 -> Icons.Rounded.Forward30
+    15 -> Icons.Rounded.FastForward
+    else -> Icons.Rounded.Forward10
 }

@@ -125,11 +125,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleYouTubeNotificationIntent(intent)
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        } else {
+            handleYouTubeNotificationIntent(intent)
+        }
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
-            KinoPlayTheme(darkTheme = settings.darkMode) {
+            KinoPlayTheme(themeMode = settings.themeMode) {
                 AJPlayerRoot(
                     viewModel = viewModel,
                     isInPipMode = isInPipState,
@@ -144,6 +148,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            viewModel.handleSharedText(sharedText)
+            return
+        }
         handleYouTubeNotificationIntent(intent)
     }
 
@@ -523,13 +537,19 @@ private fun AJPlayerRoot(
 
                 AppTab.SETTINGS -> SettingsScreen(
                     settings = settings,
+                    indexedVideoCount = allVideos.size,
+                    offlineSubtitleCount = uiState.offlineSubtitleCount,
                     totalVideoBytes = totalVideoBytes,
                     offlineSubtitleBytes = uiState.offlineSubtitleBytes,
-                    onToggleDarkMode = { viewModel.setDarkMode(it) },
+                    cacheSizeBytes = uiState.cacheSizeBytes,
+                    onSelectThemeMode = { viewModel.setThemeMode(it) },
                     onToggleBackgroundAudio = { viewModel.setBackgroundAudioEnabled(it) },
                     onToggleYouTubeBackgroundAudio = { viewModel.setYouTubeBackgroundAudioEnabled(it) },
                     onToggleAutoPlayNext = { viewModel.setAutoPlayNext(it) },
+                    onToggleAutoSelectTracks = { viewModel.setAutoSelectPreferredTracks(it) },
                     onSelectSpeed = { viewModel.setDefaultSpeed(it) },
+                    onSelectSeekDuration = { viewModel.setSeekDurationSeconds(it) },
+                    onClearCache = { viewModel.clearAppCache() },
                     onSelectBufferProfile = { viewModel.applyBufferProfile(it) },
                     onApplyCustomBuffer = { min, max, start, back ->
                         viewModel.applyCustomBuffer(min, max, start, back)
@@ -571,6 +591,7 @@ private fun AJPlayerRoot(
                     subtitlePickerLauncher.launch(arrayOf("*/*"))
                 },
                 onToggleAudioOnly = { viewModel.playerEngine.setAudioOnlyMode(it) },
+                onToggleRepeat = { viewModel.toggleRepeatCurrentVideo() },
                 onCycleAspectMode = { viewModel.cycleAspectMode() },
                 onSelectSleepTimer = { viewModel.setSleepTimer(it) },
                 onSelectBufferProfile = { viewModel.applyBufferProfile(it) },
@@ -585,6 +606,7 @@ private fun AJPlayerRoot(
                 state = youTubeState,
                 savedItems = youTubeItems,
                 isInPipMode = isInPipMode,
+                seekDurationSeconds = settings.seekDurationSeconds,
                 bottomNavClearanceDp = navBarHeightDp,
                 onEnterPip = onEnterPip,
                 onPlayItem = { viewModel.playYouTubeItem(it) },

@@ -1,6 +1,7 @@
 package com.example.ui.theme
 
 import android.app.Activity
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -12,6 +13,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import com.example.data.model.AppThemeMode
 
 private val KinoDarkColorScheme = darkColorScheme(
     primary = AmberGold,
@@ -71,6 +73,36 @@ private val KinoLightColorScheme = lightColorScheme(
     onError = Color.White,
 )
 
+private val KinoAmoledColorScheme = darkColorScheme(
+    primary = AmberGold,
+    onPrimary = Color(0xFF1F1200),
+    primaryContainer = AmberGoldDeep,
+    onPrimaryContainer = AmberGoldSoft,
+    secondary = IceTeal,
+    onSecondary = Color(0xFF00201E),
+    secondaryContainer = IceTealDeep,
+    onSecondaryContainer = IceTeal,
+    tertiary = CoralAlert,
+    onTertiary = Color(0xFF2C0000),
+    tertiaryContainer = CoralDeep,
+    onTertiaryContainer = CoralAlert,
+    background = AmoledBlack,
+    onBackground = TextLight,
+    surface = AmoledBlack,
+    onSurface = TextLight,
+    surfaceVariant = AmoledElevated,
+    onSurfaceVariant = TextMutedDark,
+    surfaceContainerLowest = AmoledBlack,
+    surfaceContainerLow = AmoledSurface,
+    surfaceContainer = AmoledElevated,
+    surfaceContainerHigh = AmoledHighlight,
+    surfaceContainerHighest = Color(0xFF242731),
+    outline = AmoledOutline,
+    outlineVariant = Color(0xFF16181E),
+    error = CoralAlert,
+    onError = Color(0xFF2C0000),
+)
+
 val KinoShapes = Shapes(
     small = RoundedCornerShape(10.dp),
     medium = RoundedCornerShape(16.dp),
@@ -80,18 +112,37 @@ val KinoShapes = Shapes(
 
 @Composable
 fun KinoPlayTheme(
-    darkTheme: Boolean = true,
+    themeMode: AppThemeMode = AppThemeMode.DARK,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (darkTheme) KinoDarkColorScheme else KinoLightColorScheme
+    val systemDark = isSystemInDarkTheme()
+    val useLightBars: Boolean
+    val colorScheme = when (themeMode) {
+        AppThemeMode.SYSTEM -> {
+            useLightBars = !systemDark
+            if (systemDark) KinoDarkColorScheme else KinoLightColorScheme
+        }
+        AppThemeMode.LIGHT -> {
+            useLightBars = true
+            KinoLightColorScheme
+        }
+        AppThemeMode.DARK -> {
+            useLightBars = false
+            KinoDarkColorScheme
+        }
+        AppThemeMode.AMOLED -> {
+            useLightBars = false
+            KinoAmoledColorScheme
+        }
+    }
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window
             if (window != null) {
                 val controller = WindowCompat.getInsetsController(window, view)
-                controller.isAppearanceLightStatusBars = !darkTheme
-                controller.isAppearanceLightNavigationBars = !darkTheme
+                controller.isAppearanceLightStatusBars = useLightBars
+                controller.isAppearanceLightNavigationBars = useLightBars
             }
         }
     }

@@ -87,18 +87,32 @@ class YouTubeRepository(private val dao: YouTubeDao) {
 
     companion object {
         fun fetchOEmbedMeta(normalizedUrl: String): YouTubeOEmbedMeta? {
+            if (!normalizedUrl.startsWith("https://", ignoreCase = true)) return null
             return runCatching {
                 val encoded = URLEncoder.encode(normalizedUrl, "UTF-8")
                 val endpoint = URL("https://www.youtube.com/oembed?url=$encoded&format=json")
                 val conn = (endpoint.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
+                    instanceFollowRedirects = false
                     connectTimeout = 5_000
                     readTimeout = 5_000
                     setRequestProperty("Accept", "application/json")
                 }
                 try {
                     if (conn.responseCode in 200..299) {
-                        val body = conn.inputStream.bufferedReader().use { it.readText() }
+                        val maxBytes = 64 * 1024
+                        val buffer = ByteArray(4096)
+                        val out = java.io.ByteArrayOutputStream()
+                        conn.inputStream.use { input ->
+                            var total = 0
+                            while (total < maxBytes) {
+                                val read = input.read(buffer, 0, minOf(buffer.size, maxBytes - total))
+                                if (read <= 0) break
+                                out.write(buffer, 0, read)
+                                total += read
+                            }
+                        }
+                        val body = out.toString(Charsets.UTF_8.name())
                         val json = JSONObject(body)
                         val title = json.optString("title").trim()
                         val author = json.optString("author_name").trim()

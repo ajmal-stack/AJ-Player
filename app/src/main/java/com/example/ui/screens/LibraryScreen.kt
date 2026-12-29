@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,7 +30,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.PermMedia
@@ -393,16 +393,28 @@ fun LibraryScreen(
 
                     if (continueWatching.isNotEmpty()) {
                         item {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "Continue Watching",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
-                            )
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Continue Watching",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                )
+                                Text(
+                                    text = "${continueWatching.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 20.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 items(continueWatching, key = { "cw_${it.id}" }) { video ->
                                     ContinueWatchingCard(
@@ -411,7 +423,7 @@ fun LibraryScreen(
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(14.dp))
                         }
                     }
 
@@ -431,7 +443,7 @@ fun LibraryScreen(
                             Text(
                                 text = "${folderBuckets.size} total",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.secondary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
@@ -440,11 +452,11 @@ fun LibraryScreen(
                         FolderListCard(
                             bucket = bucket,
                             onClick = { onFolderSelected(bucket.name) },
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 5.dp),
                         )
                     }
                 } else {
-                    // MX Player-style INSIDE FOLDER VIDEOS VIEW
+                    // Inside Folder Videos View
                     item {
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
@@ -471,7 +483,7 @@ fun LibraryScreen(
                             video = video,
                             onPlay = { onPlayVideo(video, videosInOpenFolder) },
                             onDelete = { onDeleteVideo(video) },
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 5.dp),
                         )
                     }
                 }
@@ -489,23 +501,23 @@ private fun FolderListCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .testTag("folder_card_${bucket.name.lowercase().replace(" ", "_")}"),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(16.dp),
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Folder preview thumbnail with corner folder emblem
             Box(
                 modifier = Modifier
-                    .width(96.dp)
+                    .width(92.dp)
                     .aspectRatio(16f / 10f)
-                    .clip(RoundedCornerShape(12.dp)),
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer),
             ) {
                 VideoThumbnailImage(
                     videoUri = bucket.previewVideo.localFilePath ?: bucket.previewVideo.streamUrl,
@@ -513,40 +525,19 @@ private fun FolderListCard(
                     contentDescription = bucket.name,
                     modifier = Modifier.fillMaxSize(),
                 )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.28f)),
-                )
-                Surface(
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
-                    shape = RoundedCornerShape(7.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Folder,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier
-                            .padding(horizontal = 5.dp, vertical = 3.dp)
-                            .size(14.dp),
-                    )
-                }
                 Surface(
                     color = Color.Black.copy(alpha = 0.72f),
                     shape = RoundedCornerShape(6.dp),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(6.dp),
+                        .padding(5.dp),
                 ) {
                     Text(
                         text = bucket.videos.size.toString(),
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         color = Color.White,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                     )
                 }
             }
@@ -561,11 +552,13 @@ private fun FolderListCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = "${bucket.videos.size} video${if (bucket.videos.size == 1) "" else "s"} • ${formatBytes(bucket.totalBytes)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -573,7 +566,7 @@ private fun FolderListCard(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = "Open ${bucket.name}",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(22.dp),
             )
         }
     }
@@ -587,16 +580,16 @@ private fun StoragePermissionHeroCard(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
     ) {
-        Column(modifier = Modifier.padding(bottom = 24.dp)) {
+        Column(modifier = Modifier.padding(bottom = 20.dp)) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)),
+                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
             ) {
                 PosterImage(
                     resName = "img_hero_cosmos",
@@ -609,17 +602,16 @@ private fun StoragePermissionHeroCard(
                         .background(
                             Brush.verticalGradient(
                                 0f to Color.Transparent,
-                                0.55f to Color.Black.copy(alpha = 0.35f),
-                                1f to Color.Black.copy(alpha = 0.85f),
+                                1f to Color.Black.copy(alpha = 0.55f),
                             )
                         )
                 )
                 Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(14.dp),
+                        .padding(12.dp),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -628,14 +620,14 @@ private fun StoragePermissionHeroCard(
                         Icon(
                             imageVector = Icons.Rounded.OfflinePin,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "100% OFFLINE",
+                            text = "OFFLINE",
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                         )
                     }
@@ -645,30 +637,30 @@ private fun StoragePermissionHeroCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.PermMedia,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(38.dp),
+                    modifier = Modifier.size(34.dp),
                 )
                 Spacer(Modifier.height(10.dp))
                 Text(
                     text = "Allow Video Storage Access",
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Grant read access so AJ Player can automatically browse all your videos organized by folder, just like an offline MX Player.",
+                    text = "Grant read access so AJ Player can browse and organize your local device videos by folder.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(18.dp))
                 Button(
                     onClick = onGrantAccess,
                     colors = ButtonDefaults.buttonColors(
@@ -678,14 +670,14 @@ private fun StoragePermissionHeroCard(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(48.dp)
                         .testTag("grant_storage_permission_button"),
                 ) {
-                    Icon(Icons.Rounded.PermMedia, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.PermMedia, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Allow Access to Videos", style = MaterialTheme.typography.labelLarge)
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
                 TextButton(
                     onClick = onOpenSettings,
                     modifier = Modifier.testTag("open_app_settings_button"),
@@ -706,22 +698,23 @@ private fun NoVideosFoundCard(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(32.dp),
+                .padding(28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Icon(
                 imageVector = Icons.Rounded.VideoLibrary,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.size(52.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(46.dp),
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             Text(
                 text = "No videos found on device",
                 style = MaterialTheme.typography.titleLarge,
@@ -754,21 +747,23 @@ private fun ContinueWatchingCard(
     video: VideoEntity,
     onClick: () -> Unit,
 ) {
+    val progressPercent = (video.progressFraction * 100).toInt().coerceIn(0, 100)
     Surface(
         modifier = Modifier
-            .width(204.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .width(178.dp)
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag("continue_watching_${video.id}"),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(14.dp),
     ) {
         Column {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(16f / 9f),
+                    .aspectRatio(16f / 9f)
+                    .background(MaterialTheme.colorScheme.surfaceContainer),
             ) {
                 VideoThumbnailImage(
                     videoUri = video.localFilePath ?: video.streamUrl,
@@ -779,16 +774,16 @@ private fun ContinueWatchingCard(
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(38.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.62f)),
+                        .background(Color.Black.copy(alpha = 0.58f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp),
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
                 LinearProgressIndicator(
@@ -801,7 +796,7 @@ private fun ContinueWatchingCard(
                     trackColor = Color.Black.copy(alpha = 0.45f),
                 )
             }
-            Column(modifier = Modifier.padding(10.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                 Text(
                     text = video.title,
                     style = MaterialTheme.typography.titleSmall,
@@ -811,9 +806,11 @@ private fun ContinueWatchingCard(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "${formatDuration(video.lastPositionMs)} / ${formatDuration(video.durationMs)}",
+                    text = "${formatDuration(video.lastPositionMs)} • $progressPercent%",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -827,25 +824,28 @@ private fun DeviceVideoCard(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val hasProgress = video.progressFraction > 0.02f
+    val progressPercent = (video.progressFraction * 100).toInt().coerceIn(0, 100)
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onPlay)
             .testTag("video_card_${video.id}"),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
-        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(16.dp),
     ) {
         Row(
-            modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+            modifier = Modifier.padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
-                    .width(112.dp)
+                    .width(116.dp)
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(12.dp)),
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer),
             ) {
                 VideoThumbnailImage(
                     videoUri = video.localFilePath ?: video.streamUrl,
@@ -855,29 +855,29 @@ private fun DeviceVideoCard(
                 )
                 if (video.durationMs > 0L) {
                     Surface(
-                        color = Color.Black.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(6.dp),
+                        color = Color.Black.copy(alpha = 0.74f),
+                        shape = RoundedCornerShape(5.dp),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(5.dp),
+                            .padding(start = 4.dp, top = 4.dp, end = 4.dp, bottom = if (hasProgress) 6.dp else 4.dp),
                     ) {
                         Text(
                             text = formatDuration(video.durationMs),
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                         )
                     }
                 }
-                if (video.progressFraction > 0.02f) {
+                if (hasProgress) {
                     LinearProgressIndicator(
                         progress = { video.progressFraction },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .height(2.5.dp),
+                            .height(3.dp),
                         color = MaterialTheme.colorScheme.primary,
-                        trackColor = Color.Transparent,
+                        trackColor = Color.Black.copy(alpha = 0.35f),
                     )
                 }
             }
@@ -887,69 +887,49 @@ private fun DeviceVideoCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = video.title,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "${video.resolutionBadge} • ${formatBytes(video.estimatedSizeBytes)}",
+                    text = formatBytes(video.estimatedSizeBytes) +
+                        if (hasProgress) " • $progressPercent% watched" else " • ${video.resolutionBadge}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (video.subtitleLanguages.size > 1) {
-                    Spacer(Modifier.height(6.dp))
-                    Surface(
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ClosedCaption,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Spacer(Modifier.width(3.dp))
-                            Text(
-                                text = "${video.subtitleLanguages.size} subs",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
+                if (video.subtitleLanguages.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.ClosedCaption,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (video.subtitleLanguages.size == 1) "1 subtitle" else "${video.subtitleLanguages.size} subtitles",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                     }
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onPlay,
-                    modifier = Modifier.testTag("play_btn_${video.id}"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = stringResource(R.string.action_play),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(26.dp),
-                    )
-                }
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.testTag("delete_btn_${video.id}"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = stringResource(R.string.cd_remove_video),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.testTag("delete_btn_${video.id}"),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    contentDescription = stringResource(R.string.cd_remove_video),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
     }

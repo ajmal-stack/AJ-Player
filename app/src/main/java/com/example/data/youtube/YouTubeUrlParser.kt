@@ -100,6 +100,19 @@ object YouTubeUrlParser {
         )
     }
 
+    private val URL_REGEX = Regex("""https?://[^\s<>"']+""", RegexOption.IGNORE_CASE)
+
+    /** Extracts the first supported YouTube video or playlist link from shared text. */
+    fun extractSupportedLink(rawText: String?): ParsedYouTubeLink? {
+        if (rawText.isNullOrBlank()) return null
+        parse(rawText)?.let { return it }
+        for (match in URL_REGEX.findAll(rawText)) {
+            val cleaned = match.value.trimEnd('.', ',', ';', ')', ']', '>')
+            parse(cleaned)?.let { return it }
+        }
+        return null
+    }
+
     fun isSafeVideoId(value: String?): Boolean = !value.isNullOrBlank() && VIDEO_ID_REGEX.matches(value)
 
     fun isSafePlaylistId(value: String?): Boolean = !value.isNullOrBlank() && PLAYLIST_ID_REGEX.matches(value)

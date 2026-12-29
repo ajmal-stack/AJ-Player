@@ -43,7 +43,6 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -52,7 +51,6 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -109,6 +107,7 @@ fun YouTubePlayerOverlay(
     state: YouTubePlaybackState,
     savedItems: List<YouTubeItemEntity>,
     isInPipMode: Boolean,
+    seekDurationSeconds: Int = 10,
     bottomNavClearanceDp: androidx.compose.ui.unit.Dp,
     onEnterPip: () -> Unit,
     onPlayItem: (YouTubeItemEntity) -> Unit,
@@ -411,12 +410,12 @@ fun YouTubePlayerOverlay(
                                     }
 
                                     IconButton(
-                                        onClick = { controller.seekBy(-10f) },
+                                        onClick = { controller.seekBy(-seekDurationSeconds.toFloat()) },
                                         modifier = Modifier.testTag("youtube_rewind_button"),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Replay10,
-                                            contentDescription = stringResource(R.string.cd_seek_back),
+                                            imageVector = seekBackIcon(seekDurationSeconds),
+                                            contentDescription = stringResource(R.string.cd_seek_back_dynamic, seekDurationSeconds),
                                             tint = MaterialTheme.colorScheme.onBackground,
                                             modifier = Modifier.size(28.dp),
                                         )
@@ -449,12 +448,12 @@ fun YouTubePlayerOverlay(
                                     }
 
                                     IconButton(
-                                        onClick = { controller.seekBy(10f) },
+                                        onClick = { controller.seekBy(seekDurationSeconds.toFloat()) },
                                         modifier = Modifier.testTag("youtube_forward_button"),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Forward10,
-                                            contentDescription = stringResource(R.string.cd_seek_forward),
+                                            imageVector = seekForwardIcon(seekDurationSeconds),
+                                            contentDescription = stringResource(R.string.cd_seek_forward_dynamic, seekDurationSeconds),
                                             tint = MaterialTheme.colorScheme.onBackground,
                                             modifier = Modifier.size(28.dp),
                                         )
