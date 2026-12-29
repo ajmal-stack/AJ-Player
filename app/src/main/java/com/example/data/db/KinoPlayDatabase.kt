@@ -10,7 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [VideoEntity::class, SubtitleEntity::class, YouTubeItemEntity::class],
     version = 2,
-    exportSchema = false,
+    exportSchema = true,
 )
 abstract class KinoPlayDatabase : RoomDatabase() {
     abstract fun videoDao(): VideoDao
@@ -51,7 +51,6 @@ abstract class KinoPlayDatabase : RoomDatabase() {
                     "kinoplay.db",
                 )
                     .addMigrations(MIGRATION_1_2)
-                    .fallbackToDestructiveMigration(true)
                     .build()
                     .also { INSTANCE = it }
             }

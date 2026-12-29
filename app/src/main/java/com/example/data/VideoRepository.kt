@@ -170,6 +170,72 @@ class VideoRepository(
         dao.updatePlaybackSpeed(id, speed.coerceIn(0.25f, 3.0f))
     }
 
+    suspend fun markVideosWatched(videos: List<VideoEntity>) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        videos.forEach { video ->
+            dao.updatePlaybackProgress(
+                id = video.id,
+                positionMs = 0L,
+                durationMs = video.durationMs,
+                playedAtMs = now,
+                syncStatus = SyncStatus.OFFLINE_ONLY.name,
+            )
+        }
+    }
+
+    suspend fun resolveExternalVideoUri(uri: Uri): VideoEntity? = withContext(Dispatchers.IO) {
+        val scheme = uri.scheme?.lowercase() ?: return@withContext null
+        if (scheme != "content" && scheme != "file") return@withContext null
+
+        val uriStr = uri.toString()
+        val existing = dao.getAllVideosOnce().firstOrNull {
+            it.localFilePath == uriStr || it.streamUrl == uriStr
+        }
+        if (existing != null) return@withContext existing
+
+        val displayName = queryDisplayName(uri)
+            ?: uri.lastPathSegment?.substringAfterLast('/')
+            ?: "Video"
+        val cleanTitle = displayName.substringBeforeLast('.').ifBlank { displayName }
+        val sizeBytes = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+            } ?: 0L
+        }.getOrDefault(0L).coerceAtLeast(0L)
+
+        val durationMs = runCatching {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrDefault(0L).coerceAtLeast(0L)
+
+        val stableId = "ext_${uriStr.hashCode().toUInt().toString(16)}"
+        val ext = displayName.substringAfterLast('.', "").uppercase().ifBlank { "VIDEO" }
+        VideoEntity(
+            id = stableId,
+            title = cleanTitle,
+            subtitle = "External • $ext",
+            description = "Opened directly from another app.",
+            category = "External",
+            streamUrl = uriStr,
+            downloadUrl = uriStr,
+            localFilePath = uriStr,
+            posterResName = "img_hero_cosmos",
+            durationMs = durationMs,
+            estimatedSizeBytes = sizeBytes,
+            downloadedBytes = sizeBytes,
+            downloadStatus = DownloadStatus.DOWNLOADED.name,
+            syncStatus = SyncStatus.OFFLINE_ONLY.name,
+            resolutionBadge = ext,
+            isLocalImport = true,
+            addedAtMs = System.currentTimeMillis(),
+        )
+    }
+
     suspend fun syncAllOffline(onTimestampUpdated: (Long) -> Unit) =
         downloadManager.syncAllOfflineData(onTimestampUpdated)
 
@@ -207,6 +273,46 @@ class VideoRepository(
                 dao.updateVideo(currentVideo.copy(subtitleLanguagesCsv = updatedLangs))
             }
             entity
+        }
+
+    suspend fun deleteMultipleVideosPermanently(videos: List<VideoEntity>): DeleteVideoResult =
+        withContext(Dispatchers.IO) {
+            if (videos.isEmpty()) return@withContext DeleteVideoResult.Deleted
+            if (videos.size == 1) return@withContext deleteLocalVideoPermanently(videos.first())
+
+            val uris = videos.mapNotNull { v ->
+                val raw = v.localFilePath ?: v.streamUrl
+                if (raw.isBlank()) null else Uri.parse(raw)
+            }
+            val allMediaStore = uris.isNotEmpty() && uris.all { uri ->
+                uri.scheme.equals("content", ignoreCase = true) &&
+                    (uri.authority.equals(MediaStore.AUTHORITY, ignoreCase = true) ||
+                        uri.authority?.startsWith("media", ignoreCase = true) == true)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && allMediaStore) {
+                val pending = runCatching {
+                    MediaStore.createDeleteRequest(context.contentResolver, uris)
+                }.getOrNull()
+                if (pending != null) {
+                    return@withContext DeleteVideoResult.RequiresConfirmation(
+                        intentSender = pending.intentSender,
+                        needsRetryAfterGrant = false,
+                    )
+                }
+            }
+
+            var failedCount = 0
+            videos.forEach { v ->
+                when (deleteLocalVideoPermanently(v)) {
+                    is DeleteVideoResult.Deleted -> finalizeDeletedVideo(v.id)
+                    else -> failedCount++
+                }
+            }
+            if (failedCount == 0) {
+                DeleteVideoResult.Deleted
+            } else {
+                DeleteVideoResult.Failed("Could not delete $failedCount selected video(s)")
+            }
         }
 
     suspend fun deleteLocalVideoPermanently(video: VideoEntity): DeleteVideoResult =

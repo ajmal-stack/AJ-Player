@@ -39,6 +39,8 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.OndemandVideo
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -87,9 +89,11 @@ fun YouTubeScreen(
     items: List<YouTubeItemEntity>,
     activePlayback: YouTubePlaybackState,
     isAdding: Boolean,
+    isRefreshingMetadata: Boolean,
     errorMessage: String?,
     darkMode: Boolean,
     onToggleDarkMode: () -> Unit,
+    onRefreshMetadata: () -> Unit,
     onAddAndPlay: (String, Boolean) -> Unit,
     onClearError: () -> Unit,
     onPlayItem: (YouTubeItemEntity) -> Unit,
@@ -100,13 +104,21 @@ fun YouTubeScreen(
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     var urlInput by remember { mutableStateOf("") }
+    var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf(YouTubeFilter.ALL) }
 
-    val filteredItems = remember(items, selectedFilter) {
-        when (selectedFilter) {
-            YouTubeFilter.ALL -> items
-            YouTubeFilter.VIDEOS -> items.filter { !it.isPlaylist }
-            YouTubeFilter.PLAYLISTS -> items.filter { it.isPlaylist }
+    val filteredItems = remember(items, selectedFilter, searchQuery) {
+        val query = searchQuery.trim().lowercase()
+        items.filter { item ->
+            val matchesFilter = when (selectedFilter) {
+                YouTubeFilter.ALL -> true
+                YouTubeFilter.VIDEOS -> !item.isPlaylist
+                YouTubeFilter.PLAYLISTS -> item.isPlaylist
+            }
+            val matchesQuery = query.isEmpty() ||
+                item.title.lowercase().contains(query) ||
+                item.channelName.lowercase().contains(query)
+            matchesFilter && matchesQuery
         }
     }
 
@@ -142,6 +154,28 @@ fun YouTubeScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+
+                    if (items.isNotEmpty()) {
+                        IconButton(
+                            onClick = onRefreshMetadata,
+                            enabled = !isRefreshingMetadata,
+                            modifier = Modifier.testTag("youtube_refresh_metadata_button"),
+                        ) {
+                            if (isRefreshingMetadata) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = stringResource(R.string.cd_refresh_youtube_metadata),
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                )
+                            }
+                        }
                     }
 
                     IconButton(
@@ -426,6 +460,44 @@ fun YouTubeScreen(
                             color = MaterialTheme.colorScheme.secondary,
                         )
                     }
+
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        placeholder = { Text(stringResource(R.string.placeholder_search_youtube)) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = stringResource(R.string.cd_search),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { searchQuery = "" },
+                                    modifier = Modifier.testTag("youtube_search_clear"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.cd_clear_search),
+                                    )
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surface,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 4.dp)
+                            .testTag("youtube_search_input"),
+                    )
 
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),

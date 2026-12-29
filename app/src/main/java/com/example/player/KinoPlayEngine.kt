@@ -2,6 +2,7 @@ package com.example.player
 
 import android.content.Context
 import android.content.Intent
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -66,6 +67,10 @@ data class ActivePlaybackState(
     val errorMessage: String? = null,
     val isOfflineSource: Boolean = true,
     val repeatCurrentVideo: Boolean = false,
+    val audioBoostPercent: Int = 100,
+    val abLoopStartMs: Long? = null,
+    val abLoopEndMs: Long? = null,
+    val queue: List<VideoEntity> = emptyList(),
 )
 
 @OptIn(UnstableApi::class)
@@ -81,6 +86,8 @@ class KinoPlayEngine(private val context: Context) {
 
     private var trackSelectorInstance: DefaultTrackSelector? = null
     private var exoPlayerInstance: ExoPlayer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var attachedAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
     private var autoAudioAppliedForVideoId: String? = null
     private var autoSubAppliedForVideoId: String? = null
 
@@ -147,6 +154,10 @@ class KinoPlayEngine(private val context: Context) {
             if (_state.value.playbackSpeed != playbackParameters.speed) {
                 _state.value = _state.value.copy(playbackSpeed = playbackParameters.speed)
             }
+        }
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            attachLoudnessEnhancer(audioSessionId)
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -292,7 +303,13 @@ class KinoPlayEngine(private val context: Context) {
         _state.value = _state.value.copy(
             hasPrevious = idx > 0,
             hasNext = idx >= 0 && idx < playlist.lastIndex,
+            queue = playlist,
         )
+    }
+
+    fun playFromQueue(video: VideoEntity) {
+        if (video.id == _state.value.currentVideo?.id) return
+        onRequestPlayVideo.value?.invoke(video)
     }
 
     fun playNext(): Boolean {
@@ -375,10 +392,13 @@ class KinoPlayEngine(private val context: Context) {
             activeSubtitleCue = null,
             errorMessage = null,
             isOfflineSource = true,
+            abLoopStartMs = null,
+            abLoopEndMs = null,
         )
         updatePlaylistBounds()
 
         exoPlayer.setMediaItem(mediaItem, startPos)
+        attachLoudnessEnhancer(exoPlayer.audioSessionId)
         exoPlayer.setPlaybackSpeed(initialSpeed)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = autoPlay
@@ -706,6 +726,88 @@ class KinoPlayEngine(private val context: Context) {
         return next
     }
 
+    fun setAudioBoostPercent(percent: Int) {
+        val clamped = percent.coerceIn(100, 200)
+        _state.value = _state.value.copy(audioBoostPercent = clamped)
+        val sessionId = exoPlayerInstance?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+        if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId != 0) {
+            attachLoudnessEnhancer(sessionId)
+        }
+        applyLoudnessGain(clamped)
+    }
+
+    private fun attachLoudnessEnhancer(sessionId: Int) {
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
+        if (attachedAudioSessionId == sessionId && loudnessEnhancer != null) {
+            applyLoudnessGain(_state.value.audioBoostPercent)
+            return
+        }
+        releaseLoudnessEnhancer()
+        if (_state.value.audioBoostPercent <= 100) {
+            attachedAudioSessionId = sessionId
+            return
+        }
+        runCatching {
+            loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
+                setTargetGain((_state.value.audioBoostPercent - 100) * 12)
+                enabled = true
+            }
+            attachedAudioSessionId = sessionId
+        }
+    }
+
+    private fun applyLoudnessGain(percent: Int) {
+        val enhancer = loudnessEnhancer
+        if (percent <= 100) {
+            runCatching {
+                enhancer?.setTargetGain(0)
+                enhancer?.enabled = false
+            }
+            return
+        }
+        if (enhancer == null) {
+            val sessionId = exoPlayerInstance?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+            if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId != 0) {
+                runCatching {
+                    loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
+                        setTargetGain((percent - 100) * 12)
+                        enabled = true
+                    }
+                    attachedAudioSessionId = sessionId
+                }
+            }
+            return
+        }
+        runCatching {
+            enhancer.setTargetGain((percent - 100) * 12)
+            enhancer.enabled = true
+        }
+    }
+
+    private fun releaseLoudnessEnhancer() {
+        runCatching { loudnessEnhancer?.release() }
+        loudnessEnhancer = null
+        attachedAudioSessionId = C.AUDIO_SESSION_ID_UNSET
+    }
+
+    fun setAbLoopPointA() {
+        val pos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: return
+        val prevEnd = _state.value.abLoopEndMs
+        val validEnd = if (prevEnd != null && prevEnd > pos + 500L) prevEnd else null
+        _state.value = _state.value.copy(abLoopStartMs = pos, abLoopEndMs = validEnd)
+    }
+
+    fun setAbLoopPointB() {
+        val pos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: return
+        val start = _state.value.abLoopStartMs ?: 0L
+        if (pos <= start + 500L) return
+        _state.value = _state.value.copy(abLoopStartMs = start, abLoopEndMs = pos)
+    }
+
+    fun clearAbLoop() {
+        _state.value = _state.value.copy(abLoopStartMs = null, abLoopEndMs = null)
+    }
+
     fun cycleAspectMode(): VideoAspectMode {
         val next = when (_state.value.aspectMode) {
             VideoAspectMode.FIT -> VideoAspectMode.ZOOM
@@ -757,10 +859,13 @@ class KinoPlayEngine(private val context: Context) {
             clearMediaItems()
         }
         activeCues = emptyList()
+        releaseLoudnessEnhancer()
         val keepRepeat = _state.value.repeatCurrentVideo
+        val keepBoost = _state.value.audioBoostPercent
         _state.value = ActivePlaybackState(
             bufferTelemetry = _state.value.bufferTelemetry,
             repeatCurrentVideo = keepRepeat,
+            audioBoostPercent = keepBoost,
         )
         runCatching {
             context.stopService(Intent(context, PlaybackService::class.java))
@@ -769,6 +874,7 @@ class KinoPlayEngine(private val context: Context) {
 
     fun release() {
         stopAndClear()
+        releaseLoudnessEnhancer()
         exoPlayerInstance?.let { player ->
             player.removeListener(playerListener)
             player.release()
@@ -857,6 +963,11 @@ class KinoPlayEngine(private val context: Context) {
                 }
 
                 val pos = player.currentPosition.coerceAtLeast(0L)
+                val loopStart = prev.abLoopStartMs
+                val loopEnd = prev.abLoopEndMs
+                if (loopStart != null && loopEnd != null && loopEnd > loopStart + 500L && pos >= loopEnd) {
+                    player.seekTo(loopStart)
+                }
                 val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET }
                     ?: prev.currentVideo.durationMs
                 val cueText = if (activeCues.isNotEmpty()) {

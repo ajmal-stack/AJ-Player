@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -114,6 +115,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.example.R
+import com.example.data.db.VideoEntity
 import com.example.data.model.BufferProfile
 import com.example.data.model.PlayerAudioTrack
 import com.example.data.model.PlayerSettingsState
@@ -151,6 +153,11 @@ fun PlayerScreen(
     onCycleAspectMode: () -> Unit,
     onSelectSleepTimer: (SleepTimerOption) -> Unit,
     onSelectBufferProfile: (BufferProfile) -> Unit,
+    onSelectAudioBoost: (Int) -> Unit,
+    onSetLoopA: () -> Unit,
+    onSetLoopB: () -> Unit,
+    onClearLoop: () -> Unit,
+    onSelectQueueVideo: (VideoEntity) -> Unit,
     onEnterPip: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -172,6 +179,7 @@ fun PlayerScreen(
     var showSubSheet by remember { mutableStateOf(false) }
     var showBufferSheet by remember { mutableStateOf(false) }
     var showSleepSheet by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubValue by remember { mutableFloatStateOf(0f) }
     var seekFlashText by remember { mutableStateOf<String?>(null) }
@@ -237,7 +245,7 @@ fun PlayerScreen(
         exitPlayer()
     }
 
-    val anySheetOpen = showSpeedSheet || showAudioSheet || showSubSheet || showBufferSheet || showSleepSheet
+    val anySheetOpen = showSpeedSheet || showAudioSheet || showSubSheet || showBufferSheet || showSleepSheet || showQueueSheet
     LaunchedEffect(controlsVisible, state.isPlaying, anySheetOpen, isScrubbing) {
         if (controlsVisible && state.isPlaying && !anySheetOpen && !isScrubbing) {
             delay(4_000L)
@@ -754,7 +762,12 @@ fun PlayerScreen(
                 }
 
                 val titleMetadataBlock: @Composable (Modifier) -> Unit = { blockModifier ->
-                    Column(modifier = blockModifier) {
+                    Column(
+                        modifier = blockModifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = state.queue.size > 1) { showQueueSheet = true }
+                            .padding(vertical = 2.dp),
+                    ) {
                         Text(
                             text = video.title,
                             style = MaterialTheme.typography.titleMedium,
@@ -784,6 +797,15 @@ fun PlayerScreen(
                             if (state.repeatCurrentVideo) {
                                 Text(
                                     text = "• Repeat",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            if (state.abLoopStartMs != null && state.abLoopEndMs != null) {
+                                Text(
+                                    text = "• A-B",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,
@@ -1091,6 +1113,8 @@ fun PlayerScreen(
     if (showAudioSheet) {
         AudioTrackSheet(
             tracks = state.audioTracks,
+            audioBoostPercent = state.audioBoostPercent,
+            onSelectAudioBoost = onSelectAudioBoost,
             onSelectTrack = onSelectAudioTrack,
             onDismiss = { showAudioSheet = false },
         )
@@ -1118,8 +1142,21 @@ fun PlayerScreen(
         SleepTimerSheet(
             activeOption = state.sleepTimerOption,
             remainingMs = state.sleepTimerRemainingMs,
+            abLoopStartMs = state.abLoopStartMs,
+            abLoopEndMs = state.abLoopEndMs,
+            onSetLoopA = onSetLoopA,
+            onSetLoopB = onSetLoopB,
+            onClearLoop = onClearLoop,
             onSelectOption = onSelectSleepTimer,
             onDismiss = { showSleepSheet = false },
+        )
+    }
+    if (showQueueSheet) {
+        UpNextQueueSheet(
+            queue = state.queue,
+            currentVideoId = state.currentVideo?.id,
+            onSelectVideo = onSelectQueueVideo,
+            onDismiss = { showQueueSheet = false },
         )
     }
 }

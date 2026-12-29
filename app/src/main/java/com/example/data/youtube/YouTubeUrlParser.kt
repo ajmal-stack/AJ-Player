@@ -107,7 +107,7 @@ object YouTubeUrlParser {
         if (rawText.isNullOrBlank()) return null
         parse(rawText)?.let { return it }
         for (match in URL_REGEX.findAll(rawText)) {
-            val cleaned = match.value.trimEnd('.', ',', ';', ')', ']', '>')
+            val cleaned = match.value.trimEnd('.', ',', ';', '!', '?', ':', ')', ']', '>')
             parse(cleaned)?.let { return it }
         }
         return null

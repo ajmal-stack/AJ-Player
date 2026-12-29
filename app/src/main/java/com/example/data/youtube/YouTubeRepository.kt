@@ -134,12 +134,13 @@ class YouTubeRepository(private val dao: YouTubeDao) {
         }
     }
 
-    suspend fun backfillMissingMetadata(items: List<YouTubeItemEntity>) = withContext(Dispatchers.IO) {
+    suspend fun backfillMissingMetadata(items: List<YouTubeItemEntity>): Int = withContext(Dispatchers.IO) {
         val candidates = items.filter { item ->
             isPlaceholderTitle(item.title) ||
                 !isUsableThumbnailUrl(item.thumbnailUrl) ||
                 (item.isPlaylist && isPlaceholderChannel(item.channelName))
         }
+        var updatedCount = 0
         for (item in candidates) {
             if (!currentCoroutineContext().isActive) break
             if (item.isPlaylist && YouTubeUrlParser.isSafePlaylistId(item.playlistId)) {
@@ -186,6 +187,7 @@ class YouTubeRepository(private val dao: YouTubeDao) {
                         channelName = nextChannel,
                         thumbnailUrl = nextThumb,
                     )
+                    updatedCount++
                 }
             } else if (!item.isPlaylist && item.videoId != null) {
                 val meta = fetchOEmbed(item.sourceUrl) ?: continue
@@ -206,9 +208,11 @@ class YouTubeRepository(private val dao: YouTubeDao) {
                         channelName = nextChannel,
                         thumbnailUrl = nextThumb,
                     )
+                    updatedCount++
                 }
             }
         }
+        updatedCount
     }
 
     suspend fun deleteItem(id: String) = withContext(Dispatchers.IO) {

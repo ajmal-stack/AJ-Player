@@ -52,4 +52,24 @@
     <string name="action_clear_cache">Clear Cache</string>
     <string name="label_theme_mode">Theme</string>
     <string name="label_seek_duration">Seek Duration</string>
+    <string name="action_start_over">Start over</string>
+    <string name="label_audio_boost">Volume Boost</string>
+    <string name="label_ab_loop">A-B Loop</string>
+    <string name="action_set_a">Set A</string>
+    <string name="action_set_b">Set B</string>
+    <string name="action_clear_loop">Clear Loop</string>
+    <string name="label_up_next_queue">Up Next Queue</string>
+    <string name="cd_refresh_youtube_metadata">Refresh saved YouTube titles and thumbnails</string>
+    <string name="placeholder_search_youtube">Search saved videos or playlists…</string>
+    <string name="label_selected_count">%1$d selected</string>
+    <string name="cd_mark_watched">Mark selected as watched</string>
+    <string name="cd_select_all">Select all videos</string>
+    <string name="cd_close_selection">Exit selection mode</string>
+    <string name="toast_marked_watched">Marked %1$d video(s) as watched</string>
+    <string name="toast_resumed_from">Resumed from %1$s</string>
+    <string name="toast_external_video_error">Could not open that video file</string>
+    <string name="toast_youtube_refreshed">Updated %1$d saved item(s)</string>
+    <string name="toast_youtube_already_synced">All saved items are already up to date</string>
+    <string name="dialog_delete_multiple_title">Delete %1$d videos permanently?</string>
+    <string name="dialog_delete_multiple_message">Selected videos will be permanently removed from your device storage. This cannot be undone.</string>
 </resources>

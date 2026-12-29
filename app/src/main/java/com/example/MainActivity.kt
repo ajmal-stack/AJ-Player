@@ -28,13 +28,23 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.OfflinePin
 import androidx.compose.material.icons.outlined.OndemandVideo
@@ -157,6 +167,20 @@ class MainActivity : ComponentActivity() {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             viewModel.handleSharedText(sharedText)
             return
+        }
+        if (intent.action == Intent.ACTION_VIEW) {
+            val uri = intent.data
+            val scheme = uri?.scheme?.lowercase()
+            val mime = intent.type?.lowercase().orEmpty()
+            val looksLikeVideo = mime.startsWith("video/") ||
+                uri?.lastPathSegment?.lowercase()?.let {
+                    it.endsWith(".mp4") || it.endsWith(".mkv") || it.endsWith(".webm") ||
+                        it.endsWith(".avi") || it.endsWith(".mov") || it.endsWith(".3gp")
+                } == true
+            if (uri != null && (scheme == "content" || scheme == "file") && (mime.isEmpty() || looksLikeVideo)) {
+                viewModel.handleExternalVideoUri(uri)
+                return
+            }
         }
         handleYouTubeNotificationIntent(intent)
     }
@@ -288,12 +312,13 @@ private fun AJPlayerRoot(
 
     var pendingSubtitleVideoId by remember { mutableStateOf<String?>(null) }
     var pendingSubtitleInPlayer by remember { mutableStateOf(false) }
-    var inAppDeleteCandidate by remember { mutableStateOf<VideoEntity?>(null) }
-    var pendingWriteDeleteVideo by remember { mutableStateOf<VideoEntity?>(null) }
+    var inAppDeleteCandidates by remember { mutableStateOf<List<VideoEntity>>(emptyList()) }
+    var pendingWriteDeleteVideos by remember { mutableStateOf<List<VideoEntity>>(emptyList()) }
     var navBarHeightPx by remember { mutableIntStateOf(0) }
     val navBarHeightDp = with(density) { navBarHeightPx.toDp() }.let { if (it > 0.dp) it else 80.dp }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val playerSnackbarHostState = remember { SnackbarHostState() }
 
     val videoPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -360,40 +385,49 @@ private fun AJPlayerRoot(
     val legacyWritePermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        val target = pendingWriteDeleteVideo
-        pendingWriteDeleteVideo = null
-        if (granted && target != null) {
-            viewModel.requestDeleteVideo(target)
+        val targets = pendingWriteDeleteVideos
+        pendingWriteDeleteVideos = emptyList()
+        if (granted && targets.isNotEmpty()) {
+            viewModel.requestDeleteVideos(targets)
         } else if (!granted) {
             viewModel.showToast("Storage write permission is required to delete videos")
         }
     }
 
-    val executeDeleteVideo: (VideoEntity) -> Unit = { video ->
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE,
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            pendingWriteDeleteVideo = video
-            legacyWritePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        } else {
-            viewModel.requestDeleteVideo(video)
+    val executeDeleteVideos: (List<VideoEntity>) -> Unit = { videos ->
+        if (videos.isNotEmpty()) {
+            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                pendingWriteDeleteVideos = videos
+                legacyWritePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            } else {
+                viewModel.requestDeleteVideos(videos)
+            }
+        }
+    }
+
+    val onRequestDeleteVideos: (List<VideoEntity>) -> Unit = { videos ->
+        if (videos.isNotEmpty()) {
+            val allMediaStore = videos.all { video ->
+                val uri = Uri.parse(video.localFilePath ?: video.streamUrl)
+                uri.scheme.equals("content", ignoreCase = true) &&
+                    (uri.authority.equals(MediaStore.AUTHORITY, ignoreCase = true) ||
+                        uri.authority?.startsWith("media", ignoreCase = true) == true)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && allMediaStore) {
+                executeDeleteVideos(videos)
+            } else {
+                inAppDeleteCandidates = videos
+            }
         }
     }
 
     val onRequestDeleteVideo: (VideoEntity) -> Unit = { video ->
-        val uri = Uri.parse(video.localFilePath ?: video.streamUrl)
-        val isMediaStoreContent = uri.scheme.equals("content", ignoreCase = true) &&
-            (uri.authority.equals(MediaStore.AUTHORITY, ignoreCase = true) ||
-                uri.authority?.startsWith("media", ignoreCase = true) == true)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && isMediaStoreContent) {
-            // Android 11+ displays the native system confirmation dialog via createDeleteRequest.
-            executeDeleteVideo(video)
-        } else {
-            inAppDeleteCandidate = video
-        }
+        onRequestDeleteVideos(listOf(video))
     }
 
     LaunchedEffect(deleteConfirmationEvent) {
@@ -413,62 +447,29 @@ private fun AJPlayerRoot(
         viewModel.clearToast()
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            bottomBar = {
-                if (!uiState.isPlayerExpanded && !youTubeState.isExpanded && !isInPipMode) {
-                    Column(
-                        modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars),
-                    ) {
-                        if (youTubeState.activeItem == null) {
-                            MiniPlayerBar(
-                                playbackState = playbackState,
-                                onExpand = { viewModel.expandMiniPlayer() },
-                                onTogglePlayPause = { viewModel.playerEngine.togglePlayPause() },
-                                onClose = { viewModel.closeAndStopPlayer() },
-                            )
-                        }
+    val resumedFromText = uiState.resumeBannerText
+    val resumedLabel = resumedFromText?.let { stringResource(R.string.toast_resumed_from, it) }
+    val startOverActionLabel = stringResource(R.string.action_start_over)
+    LaunchedEffect(resumedFromText, uiState.isPlayerExpanded) {
+        if (resumedFromText != null && uiState.isPlayerExpanded && resumedLabel != null) {
+            val res = playerSnackbarHostState.showSnackbar(
+                message = resumedLabel,
+                actionLabel = startOverActionLabel,
+                duration = SnackbarDuration.Short,
+            )
+            if (res == SnackbarResult.ActionPerformed) {
+                viewModel.startCurrentVideoOver()
+            } else {
+                viewModel.clearResumeBanner()
+            }
+        }
+    }
 
-                        NavigationBar(
-                            windowInsets = WindowInsets(0, 0, 0, 0),
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.onSizeChanged { navBarHeightPx = it.height },
-                        ) {
-                            AppTab.entries.forEach { tab ->
-                                val selected = uiState.selectedTab == tab
-                                val icon = when (tab) {
-                                    AppTab.LIBRARY -> if (selected) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary
-                                    AppTab.YOUTUBE -> if (selected) Icons.Rounded.OndemandVideo else Icons.Outlined.OndemandVideo
-                                    AppTab.DOWNLOADS -> if (selected) Icons.Rounded.OfflinePin else Icons.Outlined.OfflinePin
-                                    AppTab.SETTINGS -> if (selected) Icons.Rounded.Tune else Icons.Outlined.Tune
-                                }
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { viewModel.selectTab(tab) },
-                                    icon = {
-                                        if (tab == AppTab.DOWNLOADS && pendingSyncCount > 0) {
-                                            BadgedBox(badge = { Badge { Text(pendingSyncCount.toString()) } }) {
-                                                Icon(imageVector = icon, contentDescription = tab.label)
-                                            }
-                                        } else {
-                                            Icon(imageVector = icon, contentDescription = tab.label)
-                                        }
-                                    },
-                                    label = { Text(tab.label) },
-                                    modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-        ) { innerPadding ->
-            val contentModifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useNavRail = maxWidth >= 600.dp && !isInPipMode
+        val showChrome = !uiState.isPlayerExpanded && !youTubeState.isExpanded && !isInPipMode
 
+        val renderTabContent: @Composable (Modifier) -> Unit = { contentModifier ->
             when (uiState.selectedTab) {
                 AppTab.LIBRARY -> LibraryScreen(
                     videos = allVideos,
@@ -488,6 +489,8 @@ private fun AJPlayerRoot(
                     onToggleDarkMode = { viewModel.toggleDarkMode() },
                     onPlayVideo = { video, playlist -> viewModel.openPlayer(video, playlist) },
                     onDeleteVideo = onRequestDeleteVideo,
+                    onDeleteVideos = onRequestDeleteVideos,
+                    onMarkWatched = { viewModel.markVideosWatched(it) },
                     modifier = contentModifier,
                 )
 
@@ -495,9 +498,11 @@ private fun AJPlayerRoot(
                     items = youTubeItems,
                     activePlayback = youTubeState,
                     isAdding = uiState.isAddingYouTube,
+                    isRefreshingMetadata = uiState.isRefreshingYouTubeMetadata,
                     errorMessage = uiState.youTubeInputError,
                     darkMode = settings.darkMode,
                     onToggleDarkMode = { viewModel.toggleDarkMode() },
+                    onRefreshMetadata = { viewModel.refreshYouTubeMetadata() },
                     onAddAndPlay = { url, playNow -> viewModel.addYouTubeUrl(url, playNow) },
                     onClearError = { viewModel.clearYouTubeError() },
                     onPlayItem = { viewModel.playYouTubeItem(it) },
@@ -564,6 +569,108 @@ private fun AJPlayerRoot(
             }
         }
 
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (showChrome) {
+                    Column(
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars),
+                    ) {
+                        if (youTubeState.activeItem == null) {
+                            MiniPlayerBar(
+                                playbackState = playbackState,
+                                onExpand = { viewModel.expandMiniPlayer() },
+                                onTogglePlayPause = { viewModel.playerEngine.togglePlayPause() },
+                                onClose = { viewModel.closeAndStopPlayer() },
+                            )
+                        }
+
+                        if (!useNavRail) {
+                            NavigationBar(
+                                windowInsets = WindowInsets(0, 0, 0, 0),
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier.onSizeChanged { navBarHeightPx = it.height },
+                            ) {
+                                AppTab.entries.forEach { tab ->
+                                    val selected = uiState.selectedTab == tab
+                                    val icon = when (tab) {
+                                        AppTab.LIBRARY -> if (selected) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary
+                                        AppTab.YOUTUBE -> if (selected) Icons.Rounded.OndemandVideo else Icons.Outlined.OndemandVideo
+                                        AppTab.DOWNLOADS -> if (selected) Icons.Rounded.OfflinePin else Icons.Outlined.OfflinePin
+                                        AppTab.SETTINGS -> if (selected) Icons.Rounded.Tune else Icons.Outlined.Tune
+                                    }
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { viewModel.selectTab(tab) },
+                                        icon = {
+                                            if (tab == AppTab.DOWNLOADS && pendingSyncCount > 0) {
+                                                BadgedBox(badge = { Badge { Text(pendingSyncCount.toString()) } }) {
+                                                    Icon(imageVector = icon, contentDescription = tab.label)
+                                                }
+                                            } else {
+                                                Icon(imageVector = icon, contentDescription = tab.label)
+                                            }
+                                        },
+                                        label = { Text(tab.label) },
+                                        modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            if (useNavRail && showChrome) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                ) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxHeight(),
+                    ) {
+                        Spacer(Modifier.weight(1f))
+                        AppTab.entries.forEach { tab ->
+                            val selected = uiState.selectedTab == tab
+                            val icon = when (tab) {
+                                AppTab.LIBRARY -> if (selected) Icons.Rounded.VideoLibrary else Icons.Outlined.VideoLibrary
+                                AppTab.YOUTUBE -> if (selected) Icons.Rounded.OndemandVideo else Icons.Outlined.OndemandVideo
+                                AppTab.DOWNLOADS -> if (selected) Icons.Rounded.OfflinePin else Icons.Outlined.OfflinePin
+                                AppTab.SETTINGS -> if (selected) Icons.Rounded.Tune else Icons.Outlined.Tune
+                            }
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { viewModel.selectTab(tab) },
+                                icon = {
+                                    if (tab == AppTab.DOWNLOADS && pendingSyncCount > 0) {
+                                        BadgedBox(badge = { Badge { Text(pendingSyncCount.toString()) } }) {
+                                            Icon(imageVector = icon, contentDescription = tab.label)
+                                        }
+                                    } else {
+                                        Icon(imageVector = icon, contentDescription = tab.label)
+                                    }
+                                },
+                                label = { Text(tab.label) },
+                                modifier = Modifier.testTag("nav_rail_${tab.name.lowercase()}"),
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                    }
+                    VerticalDivider()
+                    renderTabContent(Modifier.weight(1f).fillMaxHeight())
+                }
+            } else {
+                renderTabContent(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                )
+            }
+        }
+
         AnimatedVisibility(
             visible = uiState.isPlayerExpanded && playbackState.currentVideo != null,
             enter = slideInVertically { it / 3 } + fadeIn(),
@@ -595,7 +702,21 @@ private fun AJPlayerRoot(
                 onCycleAspectMode = { viewModel.cycleAspectMode() },
                 onSelectSleepTimer = { viewModel.setSleepTimer(it) },
                 onSelectBufferProfile = { viewModel.applyBufferProfile(it) },
+                onSelectAudioBoost = { viewModel.setAudioBoostPercent(it) },
+                onSetLoopA = { viewModel.setAbLoopPointA() },
+                onSetLoopB = { viewModel.setAbLoopPointB() },
+                onClearLoop = { viewModel.clearAbLoop() },
+                onSelectQueueVideo = { viewModel.playFromQueue(it) },
                 onEnterPip = onEnterPip,
+            )
+        }
+
+        if (uiState.isPlayerExpanded && !isInPipMode) {
+            SnackbarHost(
+                hostState = playerSnackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 84.dp),
             )
         }
 
@@ -607,7 +728,7 @@ private fun AJPlayerRoot(
                 savedItems = youTubeItems,
                 isInPipMode = isInPipMode,
                 seekDurationSeconds = settings.seekDurationSeconds,
-                bottomNavClearanceDp = navBarHeightDp,
+                bottomNavClearanceDp = if (useNavRail) 0.dp else navBarHeightDp,
                 onEnterPip = onEnterPip,
                 onPlayItem = { viewModel.playYouTubeItem(it) },
                 onToggleBackgroundAudio = {
@@ -616,16 +737,28 @@ private fun AJPlayerRoot(
             )
         }
 
-        inAppDeleteCandidate?.let { candidate ->
+        if (inAppDeleteCandidates.isNotEmpty()) {
+            val count = inAppDeleteCandidates.size
             AlertDialog(
-                onDismissRequest = { inAppDeleteCandidate = null },
-                title = { Text(stringResource(R.string.dialog_delete_title)) },
-                text = { Text(stringResource(R.string.dialog_delete_message, candidate.title)) },
+                onDismissRequest = { inAppDeleteCandidates = emptyList() },
+                title = {
+                    Text(
+                        if (count == 1) stringResource(R.string.dialog_delete_title)
+                        else stringResource(R.string.dialog_delete_multiple_title, count)
+                    )
+                },
+                text = {
+                    Text(
+                        if (count == 1) stringResource(R.string.dialog_delete_message, inAppDeleteCandidates.first().title)
+                        else stringResource(R.string.dialog_delete_multiple_message)
+                    )
+                },
                 confirmButton = {
                     TextButton(
                         onClick = {
-                            inAppDeleteCandidate = null
-                            executeDeleteVideo(candidate)
+                            val toDelete = inAppDeleteCandidates
+                            inAppDeleteCandidates = emptyList()
+                            executeDeleteVideos(toDelete)
                         },
                         colors = ButtonDefaults.textButtonColors(
                             contentColor = MaterialTheme.colorScheme.error,
@@ -637,7 +770,7 @@ private fun AJPlayerRoot(
                 },
                 dismissButton = {
                     TextButton(
-                        onClick = { inAppDeleteCandidate = null },
+                        onClick = { inAppDeleteCandidates = emptyList() },
                         modifier = Modifier.testTag("cancel_delete_video_button"),
                     ) {
                         Text(stringResource(R.string.action_cancel))

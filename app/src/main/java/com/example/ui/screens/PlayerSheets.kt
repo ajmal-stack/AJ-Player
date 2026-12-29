@@ -12,14 +12,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.SubtitlesOff
@@ -43,13 +48,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.db.VideoEntity
 import com.example.data.model.BufferProfile
 import com.example.data.model.BufferTelemetry
 import com.example.data.model.PlayerAudioTrack
 import com.example.data.model.PlayerSubtitleTrack
 import com.example.data.model.SPEED_PRESETS
-import com.example.data.model.formatBytes
+import com.example.data.model.formatDuration
 import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -118,10 +127,12 @@ fun SpeedSelectorSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AudioTrackSheet(
     tracks: List<PlayerAudioTrack>,
+    audioBoostPercent: Int,
+    onSelectAudioBoost: (Int) -> Unit,
     onSelectTrack: (PlayerAudioTrack) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -214,6 +225,40 @@ fun AudioTrackSheet(
                             )
                         }
                     }
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.label_audio_boost),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    text = "$audioBoostPercent%",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(100, 125, 150, 175, 200).forEach { level ->
+                    FilterChip(
+                        selected = audioBoostPercent == level,
+                        onClick = { onSelectAudioBoost(level) },
+                        label = { Text("$level%") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        ),
+                        modifier = Modifier.testTag("audio_boost_$level"),
+                    )
                 }
             }
         }
@@ -509,6 +554,11 @@ private fun MetricCol(label: String, value: String) {
 fun SleepTimerSheet(
     activeOption: com.example.data.model.SleepTimerOption,
     remainingMs: Long?,
+    abLoopStartMs: Long?,
+    abLoopEndMs: Long?,
+    onSetLoopA: () -> Unit,
+    onSetLoopB: () -> Unit,
+    onClearLoop: () -> Unit,
     onSelectOption: (com.example.data.model.SleepTimerOption) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -579,6 +629,178 @@ fun SleepTimerSheet(
                                 contentDescription = "Selected",
                                 tint = MaterialTheme.colorScheme.primary,
                             )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Repeat,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.label_ab_loop),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                }
+                val loopLabel = when {
+                    abLoopStartMs != null && abLoopEndMs != null ->
+                        "${formatDuration(abLoopStartMs)} – ${formatDuration(abLoopEndMs)}"
+                    abLoopStartMs != null -> "A: ${formatDuration(abLoopStartMs)}"
+                    else -> "Off"
+                }
+                Text(
+                    text = loopLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onSetLoopA,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("ab_loop_set_a"),
+                ) {
+                    Text(stringResource(R.string.action_set_a))
+                }
+                OutlinedButton(
+                    onClick = onSetLoopB,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("ab_loop_set_b"),
+                ) {
+                    Text(stringResource(R.string.action_set_b))
+                }
+                if (abLoopStartMs != null || abLoopEndMs != null) {
+                    TextButton(
+                        onClick = onClearLoop,
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("ab_loop_clear"),
+                    ) {
+                        Text(stringResource(R.string.action_clear_loop))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun UpNextQueueSheet(
+    queue: List<VideoEntity>,
+    currentVideoId: String?,
+    onSelectVideo: (VideoEntity) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.label_up_next_queue),
+                        style = MaterialTheme.typography.headlineMedium,
+                    )
+                }
+                Text(
+                    text = "${queue.size}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height((queue.size.coerceAtMost(6) * 64).dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                itemsIndexed(queue, key = { _, v -> v.id }) { idx, item ->
+                    val isCurrent = item.id == currentVideoId
+                    Surface(
+                        color = if (isCurrent) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                onSelectVideo(item)
+                                onDismiss()
+                            }
+                            .testTag("queue_item_${item.id}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${idx + 1}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(24.dp),
+                            )
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            if (isCurrent) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = stringResource(R.string.cd_now_playing),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            } else if (item.durationMs > 0L) {
+                                Text(
+                                    text = formatDuration(item.durationMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }

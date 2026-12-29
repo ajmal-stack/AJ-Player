@@ -2,8 +2,10 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,17 +27,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.PermMedia
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
@@ -54,7 +60,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,17 +109,22 @@ fun LibraryScreen(
     onToggleDarkMode: () -> Unit,
     onPlayVideo: (VideoEntity, List<VideoEntity>?) -> Unit,
     onDeleteVideo: (VideoEntity) -> Unit,
+    onDeleteVideos: (List<VideoEntity>) -> Unit,
+    onMarkWatched: (List<VideoEntity>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isInsideFolder = selectedFolder != "All" && hasStoragePermission
     val trimmedQuery = searchQuery.trim().lowercase()
     val isSearching = trimmedQuery.isNotEmpty() && hasStoragePermission
 
-    BackHandler(enabled = isInsideFolder || isSearching) {
-        if (isSearching) {
-            onSearchQueryChange("")
-        } else {
-            onFolderSelected("All")
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val isSelecting = selectedIds.isNotEmpty()
+
+    BackHandler(enabled = isSelecting || isInsideFolder || isSearching) {
+        when {
+            isSelecting -> selectedIds = emptySet()
+            isSearching -> onSearchQueryChange("")
+            else -> onFolderSelected("All")
         }
     }
 
@@ -164,8 +178,84 @@ fun LibraryScreen(
                 .widthIn(max = 840.dp),
             contentPadding = PaddingValues(bottom = 128.dp),
         ) {
-            // Top Bar (switches between AJ Player Folders root and Open Folder header)
+            // Top Bar (switches between selection mode, AJ Player Folders root, and Open Folder header)
             item {
+                if (isSelecting) {
+                    val visiblePool = if (isSearching) matchingVideos else videosInOpenFolder
+                    val selectedVideos = remember(videos, selectedIds) {
+                        videos.filter { it.id in selectedIds }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(
+                            onClick = { selectedIds = emptySet() },
+                            modifier = Modifier.testTag("selection_close_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = stringResource(R.string.cd_close_selection),
+                                tint = MaterialTheme.colorScheme.onBackground,
+                            )
+                        }
+                        Text(
+                            text = stringResource(R.string.label_selected_count, selectedIds.size),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = {
+                                val poolIds = visiblePool.map { it.id }.toSet()
+                                selectedIds = if (poolIds.all { it in selectedIds }) {
+                                    emptySet()
+                                } else {
+                                    poolIds
+                                }
+                            },
+                            modifier = Modifier.testTag("selection_select_all_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SelectAll,
+                                contentDescription = stringResource(R.string.cd_select_all),
+                                tint = MaterialTheme.colorScheme.onBackground,
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (selectedVideos.isNotEmpty()) {
+                                    onMarkWatched(selectedVideos)
+                                }
+                                selectedIds = emptySet()
+                            },
+                            modifier = Modifier.testTag("selection_mark_watched_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DoneAll,
+                                contentDescription = stringResource(R.string.cd_mark_watched),
+                                tint = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (selectedVideos.isNotEmpty()) {
+                                    onDeleteVideos(selectedVideos)
+                                }
+                                selectedIds = emptySet()
+                            },
+                            modifier = Modifier.testTag("selection_delete_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = stringResource(R.string.cd_remove_video),
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                } else {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -240,6 +330,7 @@ fun LibraryScreen(
                             tint = MaterialTheme.colorScheme.primary,
                         )
                     }
+                }
                 }
                 if (isScanning && hasStoragePermission && videos.isNotEmpty()) {
                     LinearProgressIndicator(
@@ -351,9 +442,21 @@ fun LibraryScreen(
                         }
                     } else {
                         items(matchingVideos, key = { "search_${it.id}" }) { video ->
+                            val isSelected = video.id in selectedIds
                             DeviceVideoCard(
                                 video = video,
-                                onPlay = { onPlayVideo(video, matchingVideos) },
+                                isSelectionMode = isSelecting,
+                                isSelected = isSelected,
+                                onPlay = {
+                                    if (isSelecting) {
+                                        selectedIds = if (isSelected) selectedIds - video.id else selectedIds + video.id
+                                    } else {
+                                        onPlayVideo(video, matchingVideos)
+                                    }
+                                },
+                                onLongPress = {
+                                    selectedIds = if (isSelected) selectedIds - video.id else selectedIds + video.id
+                                },
                                 onDelete = { onDeleteVideo(video) },
                                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
                             )
@@ -479,9 +582,21 @@ fun LibraryScreen(
                     }
 
                     items(videosInOpenFolder, key = { it.id }) { video ->
+                        val isSelected = video.id in selectedIds
                         DeviceVideoCard(
                             video = video,
-                            onPlay = { onPlayVideo(video, videosInOpenFolder) },
+                            isSelectionMode = isSelecting,
+                            isSelected = isSelected,
+                            onPlay = {
+                                if (isSelecting) {
+                                    selectedIds = if (isSelected) selectedIds - video.id else selectedIds + video.id
+                                } else {
+                                    onPlayVideo(video, videosInOpenFolder)
+                                }
+                            },
+                            onLongPress = {
+                                selectedIds = if (isSelected) selectedIds - video.id else selectedIds + video.id
+                            },
                             onDelete = { onDeleteVideo(video) },
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 5.dp),
                         )
@@ -817,10 +932,14 @@ private fun ContinueWatchingCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DeviceVideoCard(
     video: VideoEntity,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
     onPlay: () -> Unit,
+    onLongPress: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -830,10 +949,16 @@ private fun DeviceVideoCard(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onPlay)
+            .combinedClickable(
+                onClick = onPlay,
+                onLongClick = onLongPress,
+            )
             .testTag("video_card_${video.id}"),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+        ),
         shape = RoundedCornerShape(16.dp),
     ) {
         Row(
@@ -920,16 +1045,27 @@ private fun DeviceVideoCard(
                 }
             }
 
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier.testTag("delete_btn_${video.id}"),
-            ) {
+            if (isSelectionMode) {
                 Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = stringResource(R.string.cd_remove_video),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp),
+                    imageVector = if (isSelected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                    contentDescription = null,
+                    tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(end = 12.dp)
+                        .size(24.dp),
                 )
+            } else {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("delete_btn_${video.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = stringResource(R.string.cd_remove_video),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
         }
     }

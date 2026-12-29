@@ -52,15 +52,19 @@ data class MainUiState(
     val offlineSubtitleCount: Int = 0,
     val cacheSizeBytes: Long = 0L,
     val isAddingYouTube: Boolean = false,
+    val isRefreshingYouTubeMetadata: Boolean = false,
     val youTubeInputError: String? = null,
     val toastMessage: String? = null,
+    val resumeBannerText: String? = null,
 )
 
 data class DeleteConfirmationRequest(
-    val video: VideoEntity,
+    val videos: List<VideoEntity>,
     val intentSender: IntentSender,
     val needsRetryAfterGrant: Boolean,
-)
+) {
+    val video: VideoEntity get() = videos.first()
+}
 
 class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
 
@@ -243,7 +247,46 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
             }
             val subs = repo.getSubtitles(video.id)
             playerEngine.prepareAndPlay(video = video, subtitles = subs, autoPlay = true)
-            _uiState.value = _uiState.value.copy(isPlayerExpanded = true)
+            val resumedFrom = video.lastPositionMs.takeIf { it > 10_000L && it < (video.durationMs - 5_000L) }
+            _uiState.value = _uiState.value.copy(
+                isPlayerExpanded = true,
+                resumeBannerText = resumedFrom?.let { com.example.data.model.formatDuration(it) },
+            )
+        }
+    }
+
+    fun handleExternalVideoUri(uri: Uri) {
+        viewModelScope.launch {
+            val video = repo.resolveExternalVideoUri(uri)
+            if (video == null) {
+                showToast("Could not open that video file")
+                return@launch
+            }
+            openPlayer(video, playlist = listOf(video))
+        }
+    }
+
+    fun clearResumeBanner() {
+        _uiState.value = _uiState.value.copy(resumeBannerText = null)
+    }
+
+    fun startCurrentVideoOver() {
+        playerEngine.seekTo(0L)
+        clearResumeBanner()
+    }
+
+    fun refreshYouTubeMetadata() {
+        if (_uiState.value.isRefreshingYouTubeMetadata) return
+        viewModelScope.launch {
+            val items = youTubeItems.value
+            if (items.isEmpty()) return@launch
+            _uiState.value = _uiState.value.copy(isRefreshingYouTubeMetadata = true)
+            val updated = youTubeRepo.backfillMissingMetadata(items)
+            _uiState.value = _uiState.value.copy(isRefreshingYouTubeMetadata = false)
+            showToast(
+                if (updated > 0) "Updated $updated saved item${if (updated == 1) "" else "s"}"
+                else "All saved items are already up to date"
+            )
         }
     }
 
@@ -344,6 +387,35 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
     fun toggleRepeatCurrentVideo() {
         val enabled = playerEngine.toggleRepeatCurrentVideo()
         showToast(if (enabled) "Repeat current video: On" else "Repeat current video: Off")
+    }
+
+    fun setAudioBoostPercent(percent: Int) {
+        playerEngine.setAudioBoostPercent(percent)
+    }
+
+    fun setAbLoopPointA() {
+        playerEngine.setAbLoopPointA()
+        showToast("Loop point A set")
+    }
+
+    fun setAbLoopPointB() {
+        val start = playbackState.value.abLoopStartMs ?: 0L
+        val pos = playbackState.value.currentPositionMs
+        if (pos <= start + 500L) {
+            showToast("Move past point A to set point B")
+            return
+        }
+        playerEngine.setAbLoopPointB()
+        showToast("A-B loop enabled")
+    }
+
+    fun clearAbLoop() {
+        playerEngine.clearAbLoop()
+        showToast("A-B loop cleared")
+    }
+
+    fun playFromQueue(video: VideoEntity) {
+        playerEngine.playFromQueue(video)
     }
 
     fun setActivePlaybackSpeed(speed: Float) {
@@ -488,6 +560,51 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
         requestDeleteVideo(video)
     }
 
+    fun markVideosWatched(videos: List<VideoEntity>) {
+        if (videos.isEmpty()) return
+        viewModelScope.launch {
+            repo.markVideosWatched(videos)
+            showToast("Marked ${videos.size} video${if (videos.size == 1) "" else "s"} as watched")
+        }
+    }
+
+    fun requestDeleteVideos(videos: List<VideoEntity>) {
+        if (videos.isEmpty()) return
+        if (videos.size == 1) {
+            requestDeleteVideo(videos.first())
+            return
+        }
+        viewModelScope.launch {
+            val currentId = playbackState.value.currentVideo?.id
+            val deletingCurrent = currentId != null && videos.any { it.id == currentId }
+            if (deletingCurrent && playbackState.value.isPlaying) {
+                playerEngine.togglePlayPause()
+            }
+            when (val result = repo.deleteMultipleVideosPermanently(videos)) {
+                is DeleteVideoResult.Deleted -> {
+                    if (deletingCurrent) {
+                        closeAndStopPlayer()
+                    }
+                    videos.forEach { repo.finalizeDeletedVideo(it.id) }
+                    refreshStorageStats()
+                    showToast("Deleted ${videos.size} videos permanently")
+                }
+                is DeleteVideoResult.RequiresConfirmation -> {
+                    val req = DeleteConfirmationRequest(
+                        videos = videos,
+                        intentSender = result.intentSender,
+                        needsRetryAfterGrant = result.needsRetryAfterGrant,
+                    )
+                    activeDeleteRequest = req
+                    _deleteConfirmationEvent.value = req
+                }
+                is DeleteVideoResult.Failed -> {
+                    showToast(result.message)
+                }
+            }
+        }
+    }
+
     fun requestDeleteVideo(video: VideoEntity) {
         viewModelScope.launch {
             val isCurrentVideo = playbackState.value.currentVideo?.id == video.id
@@ -505,7 +622,7 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
                 }
                 is DeleteVideoResult.RequiresConfirmation -> {
                     val req = DeleteConfirmationRequest(
-                        video = video,
+                        videos = listOf(video),
                         intentSender = result.intentSender,
                         needsRetryAfterGrant = result.needsRetryAfterGrant,
                     )
@@ -532,8 +649,9 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
             return
         }
         viewModelScope.launch {
-            val isCurrentVideo = playbackState.value.currentVideo?.id == req.video.id
-            if (isCurrentVideo) {
+            val currentId = playbackState.value.currentVideo?.id
+            val deletingCurrent = currentId != null && req.videos.any { it.id == currentId }
+            if (deletingCurrent) {
                 closeAndStopPlayer()
             }
             if (req.needsRetryAfterGrant) {
@@ -545,7 +663,7 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
                     }
                     is DeleteVideoResult.RequiresConfirmation -> {
                         val nextReq = DeleteConfirmationRequest(
-                            video = req.video,
+                            videos = req.videos,
                             intentSender = retry.intentSender,
                             needsRetryAfterGrant = retry.needsRetryAfterGrant,
                         )
@@ -557,10 +675,13 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
                     }
                 }
             } else {
-                // On API 30+, MediaStore.createDeleteRequest already removed the file on RESULT_OK.
-                repo.finalizeDeletedVideo(req.video.id)
+                // On API 30+, MediaStore.createDeleteRequest already removed all requested files on RESULT_OK.
+                req.videos.forEach { repo.finalizeDeletedVideo(it.id) }
                 refreshStorageStats()
-                showToast("Video deleted permanently from device")
+                showToast(
+                    if (req.videos.size == 1) "Video deleted permanently from device"
+                    else "Deleted ${req.videos.size} videos permanently"
+                )
             }
         }
     }
