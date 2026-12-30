@@ -447,6 +447,24 @@ private fun AJPlayerRoot(
         viewModel.clearToast()
     }
 
+    val undoLabel = stringResource(R.string.action_undo)
+    val deletedYtItem = uiState.lastDeletedYouTubeItem
+    val deletedYtLabel = deletedYtItem?.let { stringResource(R.string.youtube_toast_removed, it.title) }
+    LaunchedEffect(deletedYtItem?.id) {
+        if (deletedYtItem != null && deletedYtLabel != null) {
+            val res = snackbarHostState.showSnackbar(
+                message = deletedYtLabel,
+                actionLabel = undoLabel,
+                duration = SnackbarDuration.Short,
+            )
+            if (res == SnackbarResult.ActionPerformed) {
+                viewModel.undoDeleteYouTubeItem()
+            } else {
+                viewModel.clearLastDeletedYouTubeItem()
+            }
+        }
+    }
+
     val resumedFromText = uiState.resumeBannerText
     val resumedLabel = resumedFromText?.let { stringResource(R.string.toast_resumed_from, it) }
     val startOverActionLabel = stringResource(R.string.action_start_over)

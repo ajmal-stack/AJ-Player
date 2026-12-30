@@ -5,6 +5,7 @@ import com.example.data.subtitle.SubtitleParser
 import com.example.data.youtube.YouTubeRepository
 import com.example.player.TrackLanguageMatcher
 import com.example.player.TrackMatchCandidate
+import com.example.player.YouTubePlaybackGuards
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -231,5 +232,182 @@ class ExampleUnitTest {
   fun playlistHtmlMeta_ignoresDoubleDecodingEntities() {
     assertEquals("&quot;hello&quot;", YouTubeRepository.decodeHtmlEntities("&amp;quot;hello&amp;quot;"))
     assertEquals("A & B 'C' \"D\"", YouTubeRepository.decodeHtmlEntities("A &amp; B &#39;C&#39; &quot;D&quot;"))
+  }
+
+  @Test
+  fun youtubeGuards_keepAliveDuringPlaylistTransitionInBackground() {
+    assertTrue(
+      YouTubePlaybackGuards.shouldKeepAliveInBackground(
+        backgroundAudioAllowed = true,
+        hasActiveItem = true,
+        isPlaying = false,
+        isBuffering = false,
+        isTransitioning = true,
+        isInBackground = true,
+      )
+    )
+    assertFalse(
+      YouTubePlaybackGuards.shouldKeepAliveInBackground(
+        backgroundAudioAllowed = true,
+        hasActiveItem = true,
+        isPlaying = false,
+        isBuffering = false,
+        isTransitioning = false,
+        isInBackground = true,
+      )
+    )
+    assertFalse(
+      YouTubePlaybackGuards.shouldKeepAliveInBackground(
+        backgroundAudioAllowed = false,
+        hasActiveItem = true,
+        isPlaying = true,
+        isBuffering = true,
+        isTransitioning = true,
+        isInBackground = true,
+      )
+    )
+  }
+
+  @Test
+  fun youtubeGuards_restoreSeekOnlyForSameVideoReload() {
+    assertTrue(
+      YouTubePlaybackGuards.shouldRestoreSeekPosition(
+        allowRestore = true,
+        lastKnownVideoId = "abc123DEF45",
+        lastKnownSeconds = 45f,
+        currentVideoId = "abc123DEF45",
+      )
+    )
+    // Never seek onto a different video in a playlist
+    assertFalse(
+      YouTubePlaybackGuards.shouldRestoreSeekPosition(
+        allowRestore = true,
+        lastKnownVideoId = "abc123DEF45",
+        lastKnownSeconds = 45f,
+        currentVideoId = "xyz987UVW12",
+      )
+    )
+    // Never seek unless explicitly allowed
+    assertFalse(
+      YouTubePlaybackGuards.shouldRestoreSeekPosition(
+        allowRestore = false,
+        lastKnownVideoId = "abc123DEF45",
+        lastKnownSeconds = 45f,
+        currentVideoId = "abc123DEF45",
+      )
+    )
+  }
+
+  @Test
+  fun youtubeGuards_autoSkipPlaylistErrorsWithSafetyCap() {
+    assertTrue(
+      YouTubePlaybackGuards.shouldAutoSkipPlaylistError(
+        errorCode = 100,
+        isPlaylistActive = true,
+        playlistIndex = 0,
+        playlistSize = 5,
+        consecutiveErrors = 0,
+      )
+    )
+    assertTrue(
+      YouTubePlaybackGuards.shouldAutoSkipPlaylistError(
+        errorCode = 150,
+        isPlaylistActive = true,
+        playlistIndex = 3,
+        playlistSize = 5,
+        consecutiveErrors = 2,
+      )
+    )
+    // Cap reached
+    assertFalse(
+      YouTubePlaybackGuards.shouldAutoSkipPlaylistError(
+        errorCode = 150,
+        isPlaylistActive = true,
+        playlistIndex = 3,
+        playlistSize = 5,
+        consecutiveErrors = YouTubePlaybackGuards.MAX_CONSECUTIVE_PLAYLIST_SKIPS,
+      )
+    )
+    // Last song in playlist or invalid ID
+    assertFalse(
+      YouTubePlaybackGuards.shouldAutoSkipPlaylistError(
+        errorCode = 100,
+        isPlaylistActive = true,
+        playlistIndex = 4,
+        playlistSize = 5,
+        consecutiveErrors = 0,
+      )
+    )
+    assertFalse(
+      YouTubePlaybackGuards.shouldAutoSkipPlaylistError(
+        errorCode = 2,
+        isPlaylistActive = true,
+        playlistIndex = 0,
+        playlistSize = 5,
+        consecutiveErrors = 0,
+      )
+    )
+  }
+
+  @Test
+  fun youtubeGuards_blockSubframeAndUnclickedExternalRedirects() {
+    assertFalse(
+      YouTubePlaybackGuards.shouldOpenExternalNavigation(
+        isForMainFrame = false,
+        hasGesture = false,
+        isAllowedEmbed = false,
+        path = "/ad",
+        host = "example.com",
+      )
+    )
+    assertFalse(
+      YouTubePlaybackGuards.shouldOpenExternalNavigation(
+        isForMainFrame = true,
+        hasGesture = false,
+        isAllowedEmbed = false,
+        path = "/watch",
+        host = "www.youtube.com",
+      )
+    )
+    assertTrue(
+      YouTubePlaybackGuards.shouldOpenExternalNavigation(
+        isForMainFrame = true,
+        hasGesture = true,
+        isAllowedEmbed = true,
+        path = "/watch",
+        host = "www.youtube.com",
+      )
+    )
+  }
+
+  @Test
+  fun youtubeGuards_detectTrackChangeByVideoIdOrPlaylistIndex() {
+    assertTrue(
+      YouTubePlaybackGuards.hasTrackChanged(
+        previousVideoId = "vidA",
+        newVideoId = "vidB",
+        isPlaylistActive = true,
+        previousPlaylistIndex = 0,
+        newPlaylistIndex = 0,
+      )
+    )
+    assertFalse(
+      YouTubePlaybackGuards.hasTrackChanged(
+        previousVideoId = "vidA",
+        newVideoId = "vidA",
+        isPlaylistActive = true,
+        previousPlaylistIndex = 0,
+        newPlaylistIndex = 1,
+      )
+    )
+    assertTrue(
+      YouTubePlaybackGuards.hasTrackChanged(
+        previousVideoId = "vidA",
+        newVideoId = null,
+        isPlaylistActive = true,
+        previousPlaylistIndex = 0,
+        newPlaylistIndex = 1,
+      )
+    )
   }
 }

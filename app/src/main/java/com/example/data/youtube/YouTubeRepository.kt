@@ -219,6 +219,10 @@ class YouTubeRepository(private val dao: YouTubeDao) {
         dao.deleteItemById(id)
     }
 
+    suspend fun restoreItem(item: YouTubeItemEntity) = withContext(Dispatchers.IO) {
+        dao.upsertItem(item)
+    }
+
     private fun fetchOEmbed(normalizedUrl: String): YouTubeOEmbedMeta? =
         fetchOEmbedMeta(normalizedUrl)
 

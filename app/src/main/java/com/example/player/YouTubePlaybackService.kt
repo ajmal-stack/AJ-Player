@@ -34,9 +34,9 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -62,6 +62,7 @@ class YouTubePlaybackService : Service() {
 
     private var cachedArtworkUrl: String? = null
     private var cachedArtworkBitmap: Bitmap? = null
+    private var artworkJob: Job? = null
     private var isForeground = false
 
     override fun onCreate() {
@@ -90,32 +91,50 @@ class YouTubePlaybackService : Service() {
 
         serviceScope.launch {
             var lastNotifiedSignature: String? = null
-            var lastArtworkRefreshedUrl: String? = null
-            controller.state.collectLatest { ytState ->
+            var lastArtworkRequestedUrl: String? = null
+            controller.state.collect { ytState ->
                 if (ytState.activeItem == null) {
                     lastNotifiedSignature = null
+                    lastArtworkRequestedUrl = null
+                    artworkJob?.cancel()
                     stopPlaybackService()
-                    return@collectLatest
+                    return@collect
                 }
-                val thumbUrl = ytState.activeItem.thumbnailUrl
-                if (!thumbUrl.isNullOrBlank() && thumbUrl != lastArtworkRefreshedUrl) {
-                    lastArtworkRefreshedUrl = thumbUrl
-                    cachedArtworkUrl = thumbUrl
-                    cachedArtworkBitmap = loadArtworkBitmap(thumbUrl)
+                val thumbUrl = ytState.currentThumbnailUrl
+                if (!thumbUrl.isNullOrBlank() && thumbUrl != lastArtworkRequestedUrl) {
+                    lastArtworkRequestedUrl = thumbUrl
+                    artworkJob?.cancel()
+                    artworkJob = serviceScope.launch {
+                        val bmp = loadArtworkBitmap(thumbUrl)
+                        if (bmp != null && lastArtworkRequestedUrl == thumbUrl) {
+                            cachedArtworkUrl = thumbUrl
+                            cachedArtworkBitmap = bmp
+                            val latest = controller.state.value
+                            if (latest.activeItem != null) {
+                                updateNotification(latest)
+                            }
+                        } else if (bmp == null && lastArtworkRequestedUrl == thumbUrl) {
+                            // Allow retry on a subsequent track/state update if network hiccuped
+                            lastArtworkRequestedUrl = null
+                        }
+                    }
                 }
                 // Only update MediaSession + Notification when state/metadata meaningfully changes
                 // (ignore raw 500ms progress ticks; PositionSupplier extrapolates smoothly!)
                 val signature = buildString {
                     append(ytState.activeItem.id)
+                    append('|').append(ytState.currentVideoId.orEmpty())
                     append('|').append(ytState.currentVideoTitle.orEmpty())
+                    append('|').append(ytState.currentChannelName.orEmpty())
                     append('|').append(ytState.isPlaying)
                     append('|').append(ytState.isBuffering)
+                    append('|').append(ytState.isTransitioning)
                     append('|').append(ytState.backgroundAudioAllowed)
                     append('|').append(ytState.playlistIndex)
                     append('|').append(ytState.playlistSize)
                     append('|').append(ytState.playbackSpeed)
                     append('|').append(ytState.durationSeconds.toInt())
-                    append('|').append(cachedArtworkBitmap != null)
+                    append('|').append(cachedArtworkUrl.orEmpty())
                 }
                 if (signature != lastNotifiedSignature) {
                     lastNotifiedSignature = signature
@@ -151,18 +170,22 @@ class YouTubePlaybackService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val ytState = controller.state.value
-        if (ytState.activeItem == null || !ytState.isPlaying) {
+        if (!ytState.shouldKeepPlaybackAlive) {
             stopPlaybackService()
         }
     }
 
     override fun onDestroy() {
+        artworkJob?.cancel()
         releasePowerLocks()
         serviceScope.cancel()
         mediaSession?.release()
         mediaSession = null
         playerAdapter = null
         cachedArtworkBitmap = null
+        if (::controller.isInitialized) {
+            controller.onServiceDestroyed()
+        }
         super.onDestroy()
     }
 
@@ -181,7 +204,7 @@ class YouTubePlaybackService : Service() {
     private fun updateNotification(ytState: YouTubePlaybackState) {
         val notification = buildNotification(ytState)
         val manager = getSystemService(NotificationManager::class.java)
-        if (ytState.isPlaying || ytState.isBuffering) {
+        if (ytState.shouldKeepPlaybackAlive && ytState.backgroundAudioAllowed) {
             if (!isForeground) {
                 promoteToForeground(notification)
             } else {
@@ -209,9 +232,8 @@ class YouTubePlaybackService : Service() {
     }
 
     private fun updatePowerLocks(ytState: YouTubePlaybackState) {
-        val shouldHoldLocks = ytState.isPlaying &&
-            ytState.backgroundAudioAllowed &&
-            ytState.activeItem != null
+        val shouldHoldLocks = ytState.shouldKeepPlaybackAlive &&
+            ytState.backgroundAudioAllowed
         if (shouldHoldLocks) {
             acquirePowerLocks()
         } else {
@@ -267,7 +289,7 @@ class YouTubePlaybackService : Service() {
             ?: item?.title
             ?: getString(R.string.app_name)
         val subtitle = buildString {
-            val channel = item?.channelName?.takeIf { it.isNotBlank() }
+            val channel = ytState.currentChannelName
             if (ytState.isPlaylistActive && ytState.playlistSize > 0) {
                 append("Playlist ${ytState.playlistIndex + 1}/${ytState.playlistSize}")
                 if (channel != null) append(" • $channel")
@@ -315,12 +337,18 @@ class YouTubePlaybackService : Service() {
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(subtitle)
-            .setSubText(if (ytState.isPlaying) "Playing in background" else "Paused")
+            .setSubText(
+                when {
+                    ytState.isPlaying -> "Playing in background"
+                    ytState.isBuffering || ytState.isTransitioning -> "Loading next track"
+                    else -> "Paused"
+                }
+            )
             .setContentIntent(contentPending)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setOngoing(ytState.isPlaying || ytState.isBuffering)
+            .setOngoing(ytState.shouldKeepPlaybackAlive)
             .setSilent(true)
             .setOnlyAlertOnce(true)
             .addAction(prevAction)
@@ -413,7 +441,7 @@ class YouTubePlaybackService : Service() {
 
             val metadata = MediaMetadata.Builder()
                 .setTitle(s.currentVideoTitle ?: item?.title ?: "YouTube")
-                .setArtist(item?.channelName?.ifBlank { "YouTube" } ?: "YouTube")
+                .setArtist(s.currentChannelName ?: "YouTube")
                 .build()
 
             val commands = Player.Commands.Builder()
@@ -455,13 +483,13 @@ class YouTubePlaybackService : Service() {
 
             val playbackState = when {
                 item == null -> STATE_IDLE
-                s.isBuffering -> STATE_BUFFERING
+                s.isBuffering || s.isTransitioning -> STATE_BUFFERING
                 else -> STATE_READY
             }
 
             val builder = State.Builder()
                 .setAvailableCommands(commands)
-                .setPlayWhenReady(s.isPlaying, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                .setPlayWhenReady(s.shouldKeepPlaybackAlive, PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
                 .setPlaybackState(playbackState)
                 .setPlaybackParameters(PlaybackParameters(s.playbackSpeed))
                 .setPlaylist(playlistData)

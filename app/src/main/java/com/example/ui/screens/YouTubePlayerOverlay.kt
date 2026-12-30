@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.app.Activity
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -51,7 +53,11 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Button
@@ -67,11 +73,16 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -133,9 +144,44 @@ fun YouTubePlayerOverlay(
 
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
+    val controlsListState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isLandscape = maxWidth > maxHeight
+        var landscapeControlsVisible by remember { mutableStateOf(true) }
+
+        LaunchedEffect(isLandscape, state.isExpanded, landscapeControlsVisible) {
+            if (isLandscape && state.isExpanded && !isInPipMode && landscapeControlsVisible) {
+                delay(3_000L)
+                landscapeControlsVisible = false
+            } else if (!isLandscape) {
+                landscapeControlsVisible = true
+            }
+        }
+
+        // Item offset where playlistItems begin inside the expanded LazyColumn
+        val playlistHeaderOffset = (if (!state.errorMessage.isNullOrBlank()) 1 else 0) + 5
+        val isCurrentTrackVisible by remember(state.playlistIndex, state.playlistItems.size, playlistHeaderOffset) {
+            derivedStateOf {
+                if (state.playlistItems.isEmpty()) return@derivedStateOf true
+                val targetKey = "pl_${state.playlistIndex}_"
+                controlsListState.layoutInfo.visibleItemsInfo.any { info ->
+                    (info.key as? String)?.startsWith(targetKey) == true
+                }
+            }
+        }
+
+        // Auto-scroll playlist smoothly when advancing to another track
+        LaunchedEffect(state.playlistIndex, state.playlistItems.size, state.isExpanded, isLandscape) {
+            if (state.isExpanded && !isLandscape && state.isPlaylistActive && state.playlistItems.isNotEmpty()) {
+                val targetIndex = (playlistHeaderOffset + state.playlistIndex)
+                    .coerceIn(0, (playlistHeaderOffset + state.playlistItems.lastIndex).coerceAtLeast(0))
+                if (!isCurrentTrackVisible && state.playlistIndex > 0) {
+                    runCatching { controlsListState.animateScrollToItem(targetIndex) }
+                }
+            }
+        }
         val fullWidth = maxWidth
         val fullHeight = maxHeight
 
@@ -234,18 +280,20 @@ fun YouTubePlayerOverlay(
                                 )
                                 Text(
                                     text = buildString {
+                                        val channel = state.currentChannelName
                                         if (state.isPlaylistActive) {
-                                            append("Playlist")
+                                            append(activeItem.title)
                                             if (state.playlistSize > 0) {
                                                 append(" • ${state.playlistIndex + 1}/${state.playlistSize}")
                                             }
                                         } else {
-                                            append(activeItem.channelName.ifBlank { "YouTube Video" })
+                                            append(channel ?: "YouTube Video")
                                         }
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.secondary,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
 
@@ -292,6 +340,7 @@ fun YouTubePlayerOverlay(
 
                         // Player Controls + Speed + Queue below the live video
                         LazyColumn(
+                            state = controlsListState,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f),
@@ -328,7 +377,7 @@ fun YouTubePlayerOverlay(
                                                 ) {
                                                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                                                     Spacer(Modifier.width(6.dp))
-                                                    Text("Retry")
+                                                    Text(stringResource(R.string.youtube_retry))
                                                 }
                                                 state.openExternallyUrl?.let { url ->
                                                     Button(
@@ -337,7 +386,7 @@ fun YouTubePlayerOverlay(
                                                     ) {
                                                         Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                                                         Spacer(Modifier.width(6.dp))
-                                                        Text("Open in YouTube")
+                                                        Text(stringResource(R.string.youtube_open_in_youtube))
                                                     }
                                                 }
                                             }
@@ -430,7 +479,7 @@ fun YouTubePlayerOverlay(
                                             .testTag("youtube_play_pause_button"),
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
-                                            if (state.isBuffering) {
+                                            if (state.isBuffering || state.isTransitioning) {
                                                 CircularProgressIndicator(
                                                     modifier = Modifier.size(28.dp),
                                                     strokeWidth = 3.dp,
@@ -478,25 +527,13 @@ fun YouTubePlayerOverlay(
                                 }
                             }
 
-                            // Quick Utility Row (Minimize, Mute, Reload, Open externally)
+                            // Quick Utility Row (Background Audio, Shuffle, Repeat, Mute, Reload, Share, Open)
                             item {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    OutlinedButton(
-                                        onClick = { controller.minimize() },
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("youtube_minimize_action_button"),
-                                    ) {
-                                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Mini Player")
-                                    }
-
                                     IconButton(
                                         onClick = onToggleBackgroundAudio,
                                         modifier = Modifier.testTag("youtube_bg_audio_button"),
@@ -508,6 +545,38 @@ fun YouTubePlayerOverlay(
                                                 MaterialTheme.colorScheme.secondary
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                            },
+                                        )
+                                    }
+
+                                    if (state.isPlaylistActive) {
+                                        IconButton(
+                                            onClick = { controller.toggleShufflePlaylist() },
+                                            modifier = Modifier.testTag("youtube_shuffle_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Shuffle,
+                                                contentDescription = stringResource(R.string.youtube_cd_shuffle),
+                                                tint = if (state.isShuffleEnabled) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = { controller.toggleRepeatTrack() },
+                                        modifier = Modifier.testTag("youtube_repeat_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (state.isRepeatEnabled) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                            contentDescription = stringResource(R.string.youtube_cd_repeat_track),
+                                            tint = if (state.isRepeatEnabled) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
                                             },
                                         )
                                     }
@@ -529,12 +598,31 @@ fun YouTubePlayerOverlay(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Refresh,
-                                            contentDescription = "Reload video",
+                                            contentDescription = stringResource(R.string.youtube_cd_reload),
                                             tint = MaterialTheme.colorScheme.onBackground,
                                         )
                                     }
 
                                     state.openExternallyUrl?.let { url ->
+                                        IconButton(
+                                            onClick = {
+                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(Intent.EXTRA_TEXT, url)
+                                                }
+                                                runCatching {
+                                                    context.startActivity(Intent.createChooser(shareIntent, null))
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("youtube_share_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Share,
+                                                contentDescription = stringResource(R.string.youtube_cd_share),
+                                                tint = MaterialTheme.colorScheme.onBackground,
+                                            )
+                                        }
+
                                         IconButton(
                                             onClick = { controller.openExternalUrl(url) },
                                             modifier = Modifier.testTag("youtube_open_external_button"),
@@ -552,7 +640,7 @@ fun YouTubePlayerOverlay(
                             // Playback Speed Chips
                             item {
                                 Text(
-                                    text = "Playback Speed",
+                                    text = stringResource(R.string.youtube_playback_speed),
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onBackground,
                                 )
@@ -593,17 +681,44 @@ fun YouTubePlayerOverlay(
                                             )
                                         }
                                         if (state.playlistItems.isNotEmpty()) {
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                                shape = RoundedCornerShape(999.dp),
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                Text(
-                                                    text = "${state.playlistIndex + 1} / ${state.playlistItems.size}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                                )
+                                                if (!isCurrentTrackVisible) {
+                                                    Surface(
+                                                        onClick = {
+                                                            coroutineScope.launch {
+                                                                val targetIndex = (playlistHeaderOffset + state.playlistIndex)
+                                                                    .coerceIn(0, (playlistHeaderOffset + state.playlistItems.lastIndex).coerceAtLeast(0))
+                                                                runCatching { controlsListState.animateScrollToItem(targetIndex) }
+                                                            }
+                                                        },
+                                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        modifier = Modifier.testTag("youtube_jump_current_track"),
+                                                    ) {
+                                                        Text(
+                                                            text = stringResource(R.string.youtube_jump_to_current),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                        )
+                                                    }
+                                                }
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                                    shape = RoundedCornerShape(999.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "${state.playlistIndex + 1} / ${state.playlistItems.size}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -654,7 +769,7 @@ fun YouTubePlayerOverlay(
                                 item {
                                     Spacer(Modifier.height(4.dp))
                                     Text(
-                                        text = "Your Saved Videos & Playlists",
+                                        text = stringResource(R.string.youtube_saved_queue_header),
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onBackground,
                                     )
@@ -748,7 +863,7 @@ fun YouTubePlayerOverlay(
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = buildString {
-                                    append(if (state.isPlaying) "Playing" else if (state.isBuffering) "Buffering" else "Paused")
+                                    append(if (state.isPlaying) "Playing" else if (state.isBuffering || state.isTransitioning) "Loading…" else "Paused")
                                     if (state.isPlaylistActive && state.playlistSize > 0) {
                                         append(" • ${state.playlistIndex + 1}/${state.playlistSize}")
                                     }
@@ -837,22 +952,65 @@ fun YouTubePlayerOverlay(
                 )
             }
 
-            // Minimal floating corner buttons while in landscape fullscreen (outside PiP)
+            // Auto-hiding minimal corner buttons while in landscape fullscreen (outside PiP)
             if (state.isExpanded && isLandscape && !isInPipMode) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+                if (landscapeControlsVisible) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Surface(
+                            onClick = {
+                                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                controller.minimize()
+                            },
+                            color = Color.Black.copy(alpha = 0.58f),
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("youtube_landscape_minimize"),
+                        ) {
+                            Box(
+                                modifier = Modifier.size(48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = stringResource(R.string.cd_minimize_youtube),
+                                    tint = Color.White,
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                            },
+                            color = Color.Black.copy(alpha = 0.58f),
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("youtube_landscape_exit_fs"),
+                        ) {
+                            Box(
+                                modifier = Modifier.size(48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ScreenRotation,
+                                    contentDescription = stringResource(R.string.cd_fullscreen),
+                                    tint = Color.White,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Subtle top-left tap target to bring landscape controls back without blocking player gestures
                     Surface(
-                        onClick = {
-                            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                            controller.minimize()
-                        },
-                        color = Color.Black.copy(alpha = 0.58f),
+                        onClick = { landscapeControlsVisible = true },
+                        color = Color.Black.copy(alpha = 0.28f),
                         shape = CircleShape,
-                        modifier = Modifier.testTag("youtube_landscape_minimize"),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                            .testTag("youtube_landscape_reveal_controls"),
                     ) {
                         Box(
                             modifier = Modifier.size(48.dp),
@@ -860,27 +1018,9 @@ fun YouTubePlayerOverlay(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = stringResource(R.string.cd_minimize_youtube),
-                                tint = Color.White,
-                            )
-                        }
-                    }
-                    Surface(
-                        onClick = {
-                            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                        },
-                        color = Color.Black.copy(alpha = 0.58f),
-                        shape = CircleShape,
-                        modifier = Modifier.testTag("youtube_landscape_exit_fs"),
-                    ) {
-                        Box(
-                            modifier = Modifier.size(48.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ScreenRotation,
-                                contentDescription = stringResource(R.string.cd_fullscreen),
-                                tint = Color.White,
+                                contentDescription = stringResource(R.string.youtube_cd_show_controls),
+                                tint = Color.White.copy(alpha = 0.85f),
+                                modifier = Modifier.size(22.dp),
                             )
                         }
                     }

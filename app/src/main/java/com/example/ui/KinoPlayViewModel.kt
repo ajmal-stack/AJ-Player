@@ -56,6 +56,7 @@ data class MainUiState(
     val youTubeInputError: String? = null,
     val toastMessage: String? = null,
     val resumeBannerText: String? = null,
+    val lastDeletedYouTubeItem: YouTubeItemEntity? = null,
 )
 
 data class DeleteConfirmationRequest(
@@ -322,11 +323,31 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
 
     fun deleteYouTubeItem(id: String) {
         viewModelScope.launch {
+            val removed = youTubeItems.value.firstOrNull { it.id == id }
             if (youTubeState.value.activeItem?.id == id) {
                 youTubeController.closeAndStop()
             }
             youTubeRepo.deleteItem(id)
-            showToast("Removed from YouTube list")
+            if (removed != null) {
+                _uiState.value = _uiState.value.copy(lastDeletedYouTubeItem = removed)
+            } else {
+                showToast("Removed from YouTube list")
+            }
+        }
+    }
+
+    fun undoDeleteYouTubeItem() {
+        val item = _uiState.value.lastDeletedYouTubeItem ?: return
+        _uiState.value = _uiState.value.copy(lastDeletedYouTubeItem = null)
+        viewModelScope.launch {
+            youTubeRepo.restoreItem(item)
+            showToast("Restored to YouTube list")
+        }
+    }
+
+    fun clearLastDeletedYouTubeItem() {
+        if (_uiState.value.lastDeletedYouTubeItem != null) {
+            _uiState.value = _uiState.value.copy(lastDeletedYouTubeItem = null)
         }
     }
 

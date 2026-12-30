@@ -28,12 +28,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.OndemandVideo
@@ -43,6 +43,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -53,6 +55,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,6 +87,12 @@ private enum class YouTubeFilter(val label: String) {
     PLAYLISTS("Playlists"),
 }
 
+private enum class YouTubeSort(val labelRes: Int) {
+    RECENT(R.string.youtube_sort_recent),
+    ADDED(R.string.youtube_sort_added),
+    TITLE(R.string.youtube_sort_title),
+}
+
 @Composable
 fun YouTubeScreen(
     items: List<YouTubeItemEntity>,
@@ -98,7 +107,7 @@ fun YouTubeScreen(
     onClearError: () -> Unit,
     onPlayItem: (YouTubeItemEntity) -> Unit,
     onDeleteItem: (String) -> Unit,
-    onExpandActive: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onExpandActive: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -106,10 +115,12 @@ fun YouTubeScreen(
     var urlInput by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf(YouTubeFilter.ALL) }
+    var selectedSort by remember { mutableStateOf(YouTubeSort.RECENT) }
+    var showSortMenu by remember { mutableStateOf(false) }
 
-    val filteredItems = remember(items, selectedFilter, searchQuery) {
+    val filteredItems = remember(items, selectedFilter, searchQuery, selectedSort) {
         val query = searchQuery.trim().lowercase()
-        items.filter { item ->
+        val matched = items.filter { item ->
             val matchesFilter = when (selectedFilter) {
                 YouTubeFilter.ALL -> true
                 YouTubeFilter.VIDEOS -> !item.isPlaylist
@@ -119,6 +130,14 @@ fun YouTubeScreen(
                 item.title.lowercase().contains(query) ||
                 item.channelName.lowercase().contains(query)
             matchesFilter && matchesQuery
+        }
+        when (selectedSort) {
+            YouTubeSort.RECENT -> matched.sortedWith(
+                compareByDescending<YouTubeItemEntity> { it.lastPlayedAtMs }
+                    .thenByDescending { it.addedAtMs }
+            )
+            YouTubeSort.ADDED -> matched.sortedByDescending { it.addedAtMs }
+            YouTubeSort.TITLE -> matched.sortedBy { it.title.lowercase() }
         }
     }
 
@@ -145,12 +164,12 @@ fun YouTubeScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "YouTube",
+                            text = stringResource(R.string.youtube_screen_title),
                             style = MaterialTheme.typography.headlineLarge,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = "Play individual videos or playlists with mini-player",
+                            text = stringResource(R.string.youtube_screen_subtitle),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -211,7 +230,7 @@ fun YouTubeScreen(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "Add Video or Playlist",
+                                text = stringResource(R.string.youtube_add_title),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
@@ -227,7 +246,7 @@ fun YouTubeScreen(
                             },
                             singleLine = true,
                             isError = !errorMessage.isNullOrBlank(),
-                            placeholder = { Text("Paste YouTube video, Shorts, or playlist URL…") },
+                            placeholder = { Text(stringResource(R.string.youtube_url_placeholder)) },
                             leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Rounded.Link,
@@ -236,37 +255,35 @@ fun YouTubeScreen(
                                 )
                             },
                             trailingIcon = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (urlInput.isNotEmpty()) {
-                                        IconButton(
-                                            onClick = {
-                                                urlInput = ""
+                                if (urlInput.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = {
+                                            urlInput = ""
+                                            onClearError()
+                                        },
+                                        modifier = Modifier.testTag("youtube_clear_url_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = stringResource(R.string.cd_clear_search),
+                                        )
+                                    }
+                                } else {
+                                    IconButton(
+                                        onClick = {
+                                            val clip = readClipboardText(context)
+                                            if (!clip.isNullOrBlank()) {
+                                                urlInput = clip
                                                 onClearError()
-                                            },
-                                            modifier = Modifier.testTag("youtube_clear_url_button"),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = stringResource(R.string.cd_clear_search),
-                                            )
-                                        }
-                                    } else {
-                                        IconButton(
-                                            onClick = {
-                                                val clip = readClipboardText(context)
-                                                if (!clip.isNullOrBlank()) {
-                                                    urlInput = clip
-                                                    onClearError()
-                                                }
-                                            },
-                                            modifier = Modifier.testTag("youtube_paste_button"),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.ContentPaste,
-                                                contentDescription = stringResource(R.string.cd_paste_youtube_url),
-                                                tint = MaterialTheme.colorScheme.secondary,
-                                            )
-                                        }
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("youtube_paste_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentPaste,
+                                            contentDescription = stringResource(R.string.cd_paste_youtube_url),
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                        )
                                     }
                                 }
                             },
@@ -345,7 +362,7 @@ fun YouTubeScreen(
                                         color = MaterialTheme.colorScheme.onPrimary,
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Loading…")
+                                    Text(stringResource(R.string.youtube_loading))
                                 } else {
                                     Icon(
                                         imageVector = Icons.Rounded.PlayArrow,
@@ -353,7 +370,7 @@ fun YouTubeScreen(
                                         modifier = Modifier.size(20.dp),
                                     )
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Play Now")
+                                    Text(stringResource(R.string.youtube_play_now))
                                 }
                             }
 
@@ -378,54 +395,7 @@ fun YouTubeScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(Modifier.width(6.dp))
-                                Text("Save")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Now Playing Banner when minimized
-            if (activePlayback.activeItem != null && !activePlayback.isExpanded) {
-                item {
-                    val active = activePlayback.activeItem
-                    Surface(
-                        onClick = onExpandActive,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 8.dp)
-                            .testTag("youtube_now_playing_banner"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.GraphicEq,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = activePlayback.currentVideoTitle ?: active.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = if (activePlayback.isPlaying) {
-                                        "Playing in mini-player • Tap to expand"
-                                    } else {
-                                        "Paused in mini-player • Tap to expand"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
-                                )
+                                Text(stringResource(R.string.youtube_save))
                             }
                         }
                     }
@@ -439,26 +409,65 @@ fun YouTubeScreen(
                     )
                 }
             } else {
-                // Filter chips + Saved Queue header
+                // Saved Queue header, search, filter chips & sort menu
                 item {
                     Spacer(Modifier.height(10.dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 4.dp),
+                            .padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "Saved Videos & Playlists",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        Text(
-                            text = "${items.size} saved",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.secondary,
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.youtube_saved_header),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                            Text(
+                                text = stringResource(R.string.youtube_saved_count, items.size),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+
+                        Box {
+                            TextButton(
+                                onClick = { showSortMenu = true },
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("youtube_sort_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(selectedSort.labelRes))
+                            }
+                            DropdownMenu(
+                                expanded = showSortMenu,
+                                onDismissRequest = { showSortMenu = false },
+                            ) {
+                                YouTubeSort.entries.forEach { sortOption ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = stringResource(sortOption.labelRes),
+                                                fontWeight = if (selectedSort == sortOption) FontWeight.SemiBold else FontWeight.Normal,
+                                            )
+                                        },
+                                        onClick = {
+                                            selectedSort = sortOption
+                                            showSortMenu = false
+                                        },
+                                        modifier = Modifier.testTag("youtube_sort_${sortOption.name.lowercase()}"),
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     OutlinedTextField(
@@ -486,6 +495,10 @@ fun YouTubeScreen(
                                 }
                             }
                         },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = { focusManager.clearFocus() }
+                        ),
                         shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = MaterialTheme.colorScheme.surface,
@@ -525,22 +538,49 @@ fun YouTubeScreen(
 
                 if (filteredItems.isEmpty()) {
                     item {
-                        Text(
-                            text = "No saved ${selectedFilter.label.lowercase()} yet.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
+                        val trimmedQuery = searchQuery.trim()
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(32.dp),
-                        )
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = if (trimmedQuery.isNotEmpty()) {
+                                    stringResource(R.string.youtube_no_search_results, trimmedQuery)
+                                } else {
+                                    stringResource(
+                                        R.string.youtube_no_filter_items,
+                                        selectedFilter.label.lowercase(),
+                                    )
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (trimmedQuery.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { searchQuery = "" },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("youtube_empty_clear_search"),
+                                ) {
+                                    Text(stringResource(R.string.youtube_action_clear_search))
+                                }
+                            }
+                        }
                     }
                 } else {
                     items(filteredItems, key = { it.id }) { item ->
+                        val isActive = activePlayback.activeItem?.id == item.id
+                        val isItemPlaying = isActive && activePlayback.isPlaying
+                        val isItemLoading = isActive && (activePlayback.isBuffering || activePlayback.isTransitioning)
                         YouTubeItemCard(
                             item = item,
-                            isActive = activePlayback.activeItem?.id == item.id,
-                            isPlaying = activePlayback.activeItem?.id == item.id && activePlayback.isPlaying,
+                            isActive = isActive,
+                            isPlaying = isItemPlaying,
+                            isLoading = isItemLoading,
                             onPlay = { onPlayItem(item) },
                             onDelete = { onDeleteItem(item.id) },
                             modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
@@ -582,14 +622,14 @@ private fun YouTubeEmptyStateCard(modifier: Modifier = Modifier) {
             }
             Spacer(Modifier.height(14.dp))
             Text(
-                text = "Stream YouTube Here",
+                text = stringResource(R.string.youtube_empty_title),
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Paste any YouTube video or playlist link above to watch inside AJ Player. Minimize anytime to keep the video playing in a floating mini-player while you browse.",
+                text = stringResource(R.string.youtube_empty_body),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -643,10 +683,15 @@ private fun YouTubeItemCard(
     item: YouTubeItemEntity,
     isActive: Boolean,
     isPlaying: Boolean,
+    isLoading: Boolean,
     onPlay: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val playingLabel = stringResource(R.string.youtube_status_playing)
+    val loadingLabel = stringResource(R.string.youtube_status_loading)
+    val pausedLabel = stringResource(R.string.youtube_status_paused)
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -672,6 +717,13 @@ private fun YouTubeItemCard(
                     .background(MaterialTheme.colorScheme.surfaceContainer),
                 contentAlignment = Alignment.Center,
             ) {
+                // Always render fallback icon behind AsyncImage so failed/offline loads never show a blank box
+                Icon(
+                    imageVector = if (item.isPlaylist) Icons.AutoMirrored.Rounded.PlaylistPlay else Icons.Rounded.OndemandVideo,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(28.dp),
+                )
                 if (!item.thumbnailUrl.isNullOrBlank()) {
                     AsyncImage(
                         model = item.thumbnailUrl,
@@ -679,39 +731,35 @@ private fun YouTubeItemCard(
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
-                } else {
-                    Icon(
-                        imageVector = if (item.isPlaylist) Icons.AutoMirrored.Rounded.PlaylistPlay else Icons.Rounded.OndemandVideo,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(28.dp),
-                    )
                 }
 
-                Surface(
-                    color = Color.Black.copy(alpha = 0.74f),
-                    shape = RoundedCornerShape(5.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(5.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                // Keep video thumbnails clean; badge only playlists
+                if (item.isPlaylist) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.78f),
+                        shape = RoundedCornerShape(5.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(5.dp),
                     ) {
-                        Icon(
-                            imageVector = if (item.isPlaylist) Icons.AutoMirrored.Rounded.PlaylistPlay else Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(12.dp),
-                        )
-                        Spacer(Modifier.width(2.dp))
-                        Text(
-                            text = if (item.isPlaylist) "PLAYLIST" else "VIDEO",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Text(
+                                text = stringResource(R.string.youtube_badge_playlist),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                        }
                     }
                 }
             }
@@ -730,7 +778,13 @@ private fun YouTubeItemCard(
                 Text(
                     text = buildString {
                         if (isActive) {
-                            append(if (isPlaying) "Playing • " else "Paused • ")
+                            append(
+                                when {
+                                    isPlaying -> "$playingLabel • "
+                                    isLoading -> "$loadingLabel • "
+                                    else -> "$pausedLabel • "
+                                }
+                            )
                         }
                         append(item.channelName.ifBlank { if (item.isPlaylist) "Playlist" else "YouTube" })
                     },
@@ -747,7 +801,7 @@ private fun YouTubeItemCard(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Remove saved YouTube item",
+                    contentDescription = stringResource(R.string.youtube_cd_delete_item),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

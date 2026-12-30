@@ -30,10 +30,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 import android.util.LruCache
 import org.json.JSONArray
 import java.net.URLEncoder
@@ -52,6 +53,9 @@ data class YouTubePlaybackState(
     val isExpanded: Boolean = false,
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
+    val isTransitioning: Boolean = false,
+    val isRepeatEnabled: Boolean = false,
+    val isShuffleEnabled: Boolean = false,
     val isMuted: Boolean = false,
     val isReady: Boolean = false,
     val backgroundAudioAllowed: Boolean = true,
@@ -70,6 +74,18 @@ data class YouTubePlaybackState(
     val isPlaylistActive: Boolean
         get() = activeItem?.isPlaylist == true || playlistSize > 1
 
+    val shouldKeepPlaybackAlive: Boolean
+        get() = activeItem != null && (isPlaying || isBuffering || isTransitioning)
+
+    val currentThumbnailUrl: String?
+        get() = playlistItems.getOrNull(playlistIndex)?.thumbnailUrl?.takeIf { it.isNotBlank() }
+            ?: currentVideoId?.takeIf { YouTubeUrlParser.isSafeVideoId(it) }?.let { YouTubeUrlParser.thumbnailUrlForVideo(it) }
+            ?: activeItem?.thumbnailUrl
+
+    val currentChannelName: String?
+        get() = playlistItems.getOrNull(playlistIndex)?.channelName?.takeIf { it.isNotBlank() }
+            ?: activeItem?.channelName?.takeIf { it.isNotBlank() }
+
     val progressFraction: Float
         get() = if (durationSeconds > 0f) (currentSeconds / durationSeconds).coerceIn(0f, 1f) else 0f
 
@@ -84,6 +100,76 @@ data class YouTubePlaybackState(
                 else -> activeItem?.openExternallyUrl
             }
         }
+}
+
+/**
+ * Pure decision helpers for YouTube playlist lifecycle and error recovery.
+ * Kept side-effect-free for deterministic JVM unit testing.
+ */
+internal object YouTubePlaybackGuards {
+    const val MAX_CONSECUTIVE_PLAYLIST_SKIPS = 3
+
+    fun shouldKeepAliveInBackground(
+        backgroundAudioAllowed: Boolean,
+        hasActiveItem: Boolean,
+        isPlaying: Boolean,
+        isBuffering: Boolean,
+        isTransitioning: Boolean,
+        isInBackground: Boolean,
+    ): Boolean {
+        if (!backgroundAudioAllowed || !hasActiveItem) return false
+        return isPlaying || isBuffering || isTransitioning || !isInBackground
+    }
+
+    fun shouldRestoreSeekPosition(
+        allowRestore: Boolean,
+        lastKnownVideoId: String?,
+        lastKnownSeconds: Float,
+        currentVideoId: String?,
+    ): Boolean {
+        if (!allowRestore || lastKnownSeconds <= 3f) return false
+        if (lastKnownVideoId.isNullOrBlank() || currentVideoId.isNullOrBlank()) return false
+        return lastKnownVideoId == currentVideoId
+    }
+
+    fun shouldAutoSkipPlaylistError(
+        errorCode: Int,
+        isPlaylistActive: Boolean,
+        playlistIndex: Int,
+        playlistSize: Int,
+        consecutiveErrors: Int,
+    ): Boolean {
+        if (!isPlaylistActive) return false
+        if (consecutiveErrors >= MAX_CONSECUTIVE_PLAYLIST_SKIPS) return false
+        // Skip only track-specific availability/embed errors (not invalid request/playlist ID = 2)
+        val skippable = errorCode == 5 || errorCode == 100 || errorCode == 101 || errorCode == 150
+        if (!skippable) return false
+        return playlistSize <= 0 || playlistIndex < playlistSize - 1
+    }
+
+    fun shouldOpenExternalNavigation(
+        isForMainFrame: Boolean,
+        hasGesture: Boolean,
+        isAllowedEmbed: Boolean,
+        path: String?,
+        host: String,
+    ): Boolean {
+        if (!isForMainFrame || !hasGesture) return false
+        return !isAllowedEmbed || path?.startsWith("/watch") == true || host == "youtu.be"
+    }
+
+    fun hasTrackChanged(
+        previousVideoId: String?,
+        newVideoId: String?,
+        isPlaylistActive: Boolean,
+        previousPlaylistIndex: Int,
+        newPlaylistIndex: Int,
+    ): Boolean {
+        if (!newVideoId.isNullOrBlank()) {
+            return previousVideoId != null && previousVideoId != newVideoId
+        }
+        return isPlaylistActive && newPlaylistIndex >= 0 && newPlaylistIndex != previousPlaylistIndex
+    }
 }
 
 class YouTubePlayerController(private val appContext: Context) {
@@ -103,12 +189,19 @@ class YouTubePlayerController(private val appContext: Context) {
     private var loadedKey: String? = null
     private var pendingLoadHtml: String? = null
     private var lastKnownSeconds: Float = 0f
+    private var lastKnownVideoId: String? = null
+    private var allowPositionRestoreOnReady: Boolean = false
+    private var userPaused: Boolean = false
+    private var consecutiveErrorCount: Int = 0
     private var wasPlayingBeforeBackground: Boolean = false
     private var serviceStartedForSession: Boolean = false
 
     private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val metadataCache = LruCache<String, YouTubeOEmbedMeta>(200)
     private var playlistFetchJob: Job? = null
+    private var transitionTimeoutJob: Job? = null
+    private var cuedAutoPlayJob: Job? = null
+    private var errorSkipJob: Job? = null
     private var lastPlaylistSignature: String = ""
 
     fun clearMetadataCache() {
@@ -117,6 +210,10 @@ class YouTubePlayerController(private val appContext: Context) {
 
     fun trimCaches() {
         metadataCache.trimToSize(50)
+    }
+
+    fun onServiceDestroyed() {
+        serviceStartedForSession = false
     }
 
     private val audioFocusHelper = YouTubeAudioFocusHelper(
@@ -156,9 +253,15 @@ class YouTubePlayerController(private val appContext: Context) {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
-            keepAliveInBackground = _state.value.backgroundAudioAllowed &&
-                _state.value.activeItem != null &&
-                (_state.value.isPlaying || _state.value.isBuffering)
+            val st = _state.value
+            keepAliveInBackground = YouTubePlaybackGuards.shouldKeepAliveInBackground(
+                backgroundAudioAllowed = st.backgroundAudioAllowed,
+                hasActiveItem = st.activeItem != null,
+                isPlaying = st.isPlaying,
+                isBuffering = st.isBuffering,
+                isTransitioning = st.isTransitioning,
+                isInBackground = st.isInBackground,
+            )
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -177,9 +280,11 @@ class YouTubePlayerController(private val appContext: Context) {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val uri = request?.url ?: return false
                     val scheme = uri.scheme?.lowercase().orEmpty()
+                    val isForMainFrame = request.isForMainFrame
+                    val hasGesture = request.hasGesture()
                     if (scheme != "https") {
-                        // Block non-HTTPS navigations inside WebView; allow safe external HTTP links only
-                        if (scheme == "http") {
+                        // Block non-HTTPS navigations inside WebView; only launch external HTTP links on user tap
+                        if (scheme == "http" && isForMainFrame && hasGesture) {
                             openExternalUrl(uri.toString())
                         }
                         return true
@@ -191,13 +296,27 @@ class YouTubePlayerController(private val appContext: Context) {
                         isDomainOrSubdomain(host, "googlevideo.com") ||
                         isDomainOrSubdomain(host, "ytimg.com") ||
                         isDomainOrSubdomain(host, "google.com")
-                    return if (isAllowedEmbed && uri.path?.startsWith("/embed") == true) {
-                        false
-                    } else if (!isAllowedEmbed || uri.path?.startsWith("/watch") == true || host == "youtu.be") {
+                    val path = uri.path
+                    if (isAllowedEmbed && path?.startsWith("/embed") == true) {
+                        return false
+                    }
+                    if (!isForMainFrame) {
+                        // Never allow background subframes to hijack playback by launching external apps
+                        return !isAllowedEmbed || path?.startsWith("/watch") == true || host == "youtu.be"
+                    }
+                    return if (
+                        YouTubePlaybackGuards.shouldOpenExternalNavigation(
+                            isForMainFrame = isForMainFrame,
+                            hasGesture = hasGesture,
+                            isAllowedEmbed = isAllowedEmbed,
+                            path = path,
+                            host = host,
+                        )
+                    ) {
                         openExternalUrl(uri.toString())
                         true
                     } else {
-                        false
+                        !isAllowedEmbed || path?.startsWith("/watch") == true || host == "youtu.be"
                     }
                 }
             }
@@ -213,11 +332,17 @@ class YouTubePlayerController(private val appContext: Context) {
     fun playItem(item: YouTubeItemEntity, expand: Boolean = true) {
         onPlaybackStarted?.invoke()
         audioFocusHelper.registerNoisyReceiver()
+        cancelTransientJobs()
+        userPaused = false
+        consecutiveErrorCount = 0
+
         val key = "${item.id}_${item.videoId.orEmpty()}_${item.playlistId.orEmpty()}_${item.startIndex}"
         val isSameLoaded = key == loadedKey && _state.value.activeItem?.id == item.id && webView != null
 
         if (!isSameLoaded) {
             lastKnownSeconds = 0f
+            lastKnownVideoId = item.videoId
+            allowPositionRestoreOnReady = false
             serviceStartedForSession = false
             playlistFetchJob?.cancel()
             lastPlaylistSignature = ""
@@ -230,12 +355,18 @@ class YouTubePlayerController(private val appContext: Context) {
                 errorMessage = null,
                 lastErrorCode = null,
                 isBuffering = !isSameLoaded,
+                isTransitioning = !isSameLoaded && item.isPlaylist,
                 currentVideoId = item.videoId ?: it.currentVideoId.takeIf { isSameLoaded },
                 currentVideoTitle = item.title,
+                currentSeconds = if (isSameLoaded) it.currentSeconds else 0f,
+                durationSeconds = if (isSameLoaded) it.durationSeconds else 0f,
                 playlistIndex = if (isSameLoaded) it.playlistIndex else item.startIndex.coerceAtLeast(0),
                 playlistSize = if (isSameLoaded) it.playlistSize else 0,
                 playlistItems = if (isSameLoaded) it.playlistItems else emptyList(),
             )
+        }
+        if (!isSameLoaded && item.isPlaylist) {
+            scheduleTransitionTimeout()
         }
         syncKeepAliveFlag()
 
@@ -257,9 +388,28 @@ class YouTubePlayerController(private val appContext: Context) {
     }
 
     fun reload() {
-        val current = _state.value.activeItem ?: return
+        val currentState = _state.value
+        val current = currentState.activeItem ?: return
+        val reloadItem = if (current.isPlaylist) {
+            // Preserve the current song index instead of restarting the playlist from track 1
+            val currentEntryVid = currentState.playlistItems.getOrNull(currentState.playlistIndex)?.videoId
+                ?: currentState.currentVideoId
+            current.copy(
+                startIndex = currentState.playlistIndex.coerceAtLeast(0),
+                videoId = currentEntryVid ?: current.videoId,
+            )
+        } else {
+            current
+        }
+        val preserveSec = lastKnownSeconds
+        val preserveVid = currentState.currentVideoId
         loadedKey = null
-        playItem(current, expand = _state.value.isExpanded)
+        playItem(reloadItem, expand = currentState.isExpanded)
+        if (!current.isPlaylist && preserveSec > 3f && !preserveVid.isNullOrBlank()) {
+            lastKnownSeconds = preserveSec
+            lastKnownVideoId = preserveVid
+            allowPositionRestoreOnReady = true
+        }
     }
 
     fun minimize() {
@@ -275,19 +425,24 @@ class YouTubePlayerController(private val appContext: Context) {
     }
 
     fun closeAndStop() {
+        cancelTransientJobs()
+        playlistFetchJob?.cancel()
         loadedKey = null
         pendingLoadHtml = null
         lastKnownSeconds = 0f
+        lastKnownVideoId = null
+        allowPositionRestoreOnReady = false
+        userPaused = false
+        consecutiveErrorCount = 0
         wasPlayingBeforeBackground = false
         serviceStartedForSession = false
-        playlistFetchJob?.cancel()
         lastPlaylistSignature = ""
         audioFocusHelper.unregisterNoisyReceiver()
         YouTubePlaybackService.stop(appContext)
         mainHandler.post {
             webView?.apply {
                 keepAliveInBackground = false
-                runJs("try { if (player && player.stopVideo) player.stopVideo(); } catch(e) {}")
+                runJs("try { if (window.stopProgressLoop) stopProgressLoop(); if (player && player.stopVideo) player.stopVideo(); } catch(e) {}")
                 loadUrl("about:blank")
             }
         }
@@ -296,24 +451,34 @@ class YouTubePlayerController(private val appContext: Context) {
     }
 
     fun play() {
+        userPaused = false
+        cancelTransientJobs()
         onPlaybackStarted?.invoke()
         audioFocusHelper.registerNoisyReceiver()
         syncKeepAliveFlag()
-        runJs("try { if (player && player.playVideo) player.playVideo(); } catch(e) {}")
+        ensureBackgroundServiceIfNeeded()
+        val intervalMs = if (_state.value.isInBackground) 2000 else 500
+        runJs("try { if (window.setPollingInterval) setPollingInterval($intervalMs); if (player && player.playVideo) player.playVideo(); } catch(e) {}")
     }
 
     fun pause() {
+        userPaused = true
         wasPlayingBeforeBackground = false
+        cancelTransientJobs()
+        _state.update { it.copy(isTransitioning = false) }
+        syncKeepAliveFlag()
         runJs("try { if (player && player.pauseVideo) player.pauseVideo(); } catch(e) {}")
     }
 
     fun togglePlayPause() {
-        if (_state.value.isPlaying) pause() else play()
+        if (_state.value.isPlaying || _state.value.isTransitioning) pause() else play()
     }
 
     fun seekTo(seconds: Float) {
         val safe = seconds.coerceAtLeast(0f)
         lastKnownSeconds = safe
+        lastKnownVideoId = _state.value.currentVideoId
+        allowPositionRestoreOnReady = false
         runJs("try { if (player && player.seekTo) player.seekTo($safe, true); } catch(e) {}")
         _state.update { it.copy(currentSeconds = safe) }
     }
@@ -330,12 +495,12 @@ class YouTubePlayerController(private val appContext: Context) {
     }
 
     fun nextVideo() {
-        lastKnownSeconds = 0f
+        beginPlaylistTrackSwitch()
         runJs("try { if (player && player.nextVideo) player.nextVideo(); } catch(e) {}")
     }
 
     fun previousVideo() {
-        lastKnownSeconds = 0f
+        beginPlaylistTrackSwitch()
         runJs("try { if (player && player.previousVideo) player.previousVideo(); } catch(e) {}")
     }
 
@@ -343,21 +508,44 @@ class YouTubePlayerController(private val appContext: Context) {
         val list = _state.value.playlistItems
         val safeIdx = if (list.isNotEmpty()) index.coerceIn(0, list.lastIndex) else index.coerceAtLeast(0)
         val target = list.getOrNull(safeIdx)
-        lastKnownSeconds = 0f
         onPlaybackStarted?.invoke()
         audioFocusHelper.registerNoisyReceiver()
-        syncKeepAliveFlag()
+        beginPlaylistTrackSwitch(
+            targetIndex = safeIdx,
+            targetVideoId = target?.videoId,
+            targetTitle = target?.takeIf { e -> e.isMetadataLoaded }?.title,
+        )
+        runJs("try { if (player && player.playVideoAt) player.playVideoAt($safeIdx); } catch(e) {}")
+    }
+
+    private fun beginPlaylistTrackSwitch(
+        targetIndex: Int? = null,
+        targetVideoId: String? = null,
+        targetTitle: String? = null,
+    ) {
+        userPaused = false
+        lastKnownSeconds = 0f
+        lastKnownVideoId = targetVideoId
+        allowPositionRestoreOnReady = false
+        cancelTransientJobs()
         _state.update {
             it.copy(
-                playlistIndex = safeIdx,
-                currentVideoId = target?.videoId ?: it.currentVideoId,
-                currentVideoTitle = target?.takeIf { e -> e.isMetadataLoaded }?.title ?: it.currentVideoTitle,
+                playlistIndex = targetIndex ?: it.playlistIndex,
+                currentVideoId = targetVideoId ?: it.currentVideoId,
+                currentVideoTitle = targetTitle ?: it.currentVideoTitle,
                 currentSeconds = 0f,
+                durationSeconds = if (targetIndex != null) 0f else it.durationSeconds,
                 isBuffering = true,
+                isTransitioning = true,
                 errorMessage = null,
+                lastErrorCode = null,
             )
         }
-        runJs("try { if (player && player.playVideoAt) player.playVideoAt($safeIdx); } catch(e) {}")
+        scheduleTransitionTimeout()
+        syncKeepAliveFlag()
+        ensureBackgroundServiceIfNeeded()
+        val intervalMs = if (_state.value.isInBackground) 2000 else 500
+        runJs("try { if (window.setPollingInterval) setPollingInterval($intervalMs); } catch(e) {}")
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -378,12 +566,23 @@ class YouTubePlayerController(private val appContext: Context) {
         _state.update { it.copy(isMuted = nextMuted) }
     }
 
+    fun toggleRepeatTrack() {
+        _state.update { it.copy(isRepeatEnabled = !it.isRepeatEnabled) }
+    }
+
+    fun toggleShufflePlaylist() {
+        val nextShuffle = !_state.value.isShuffleEnabled
+        runJs("try { if (player && player.setShuffle) player.setShuffle($nextShuffle); } catch(e) {}")
+        _state.update { it.copy(isShuffleEnabled = nextShuffle) }
+    }
+
     fun setBackgroundAudioAllowed(allowed: Boolean) {
         _state.update { it.copy(backgroundAudioAllowed = allowed) }
         syncKeepAliveFlag()
-        if (allowed && _state.value.activeItem != null && _state.value.isPlaying) {
-            YouTubePlaybackService.startOrUpdate(appContext)
-        } else if (!allowed && _state.value.isInBackground) {
+        val st = _state.value
+        if (allowed && st.shouldKeepPlaybackAlive) {
+            ensureBackgroundServiceIfNeeded()
+        } else if (!allowed && st.isInBackground) {
             pause()
             YouTubePlaybackService.stop(appContext)
         }
@@ -398,24 +597,22 @@ class YouTubePlayerController(private val appContext: Context) {
 
     fun onAppBackgrounded(isInPip: Boolean) {
         _state.update { it.copy(isInBackground = !isInPip) }
-        val active = _state.value.activeItem != null
-        val allowed = _state.value.backgroundAudioAllowed
+        val st = _state.value
+        val active = st.activeItem != null
+        val allowed = st.backgroundAudioAllowed
         if (isInPip && active) {
             // PiP remains visibly rendered on screen
             syncKeepAliveFlag()
             return
         }
         if (active && allowed) {
-            wasPlayingBeforeBackground = _state.value.isPlaying
+            wasPlayingBeforeBackground = st.isPlaying
             syncKeepAliveFlag()
-            // Throttle JS polling when playing in background; stop completely when paused
-            if (_state.value.isPlaying || _state.value.isBuffering) {
+            // Keep polling (throttled) while playing, buffering, OR transitioning between playlist songs
+            if (st.shouldKeepPlaybackAlive) {
                 runJs("try { if (window.setPollingInterval) setPollingInterval(2000); } catch(e) {}")
                 audioFocusHelper.registerNoisyReceiver()
-                if (!serviceStartedForSession) {
-                    serviceStartedForSession = true
-                    YouTubePlaybackService.startOrUpdate(appContext)
-                }
+                ensureBackgroundServiceIfNeeded()
             } else {
                 runJs("try { if (window.stopProgressLoop) stopProgressLoop(); } catch(e) {}")
             }
@@ -428,11 +625,70 @@ class YouTubePlayerController(private val appContext: Context) {
         }
     }
 
+    private fun ensureBackgroundServiceIfNeeded() {
+        val st = _state.value
+        if (st.backgroundAudioAllowed && st.activeItem != null && !serviceStartedForSession) {
+            serviceStartedForSession = true
+            YouTubePlaybackService.startOrUpdate(appContext)
+        }
+    }
+
+    private fun cancelTransientJobs() {
+        transitionTimeoutJob?.cancel()
+        transitionTimeoutJob = null
+        cuedAutoPlayJob?.cancel()
+        cuedAutoPlayJob = null
+        errorSkipJob?.cancel()
+        errorSkipJob = null
+    }
+
+    private fun scheduleTransitionTimeout() {
+        transitionTimeoutJob?.cancel()
+        transitionTimeoutJob = controllerScope.launch {
+            delay(TRANSITION_TIMEOUT_MS)
+            val current = _state.value
+            if (current.isTransitioning && !current.isPlaying) {
+                _state.update { it.copy(isTransitioning = false, isBuffering = false) }
+                syncKeepAliveFlag()
+                if (current.isInBackground) {
+                    runJs("try { if (window.stopProgressLoop) stopProgressLoop(); } catch(e) {}")
+                }
+            }
+        }
+    }
+
+    private fun scheduleCuedAutoPlay() {
+        cuedAutoPlayJob?.cancel()
+        cuedAutoPlayJob = controllerScope.launch {
+            delay(CUED_AUTO_PLAY_DELAY_MS)
+            val current = _state.value
+            if (!userPaused && current.activeItem != null && current.isPlaylistActive && !current.isPlaying) {
+                runJs("try { if (player && player.playVideo) player.playVideo(); } catch(e) {}")
+            }
+        }
+    }
+
+    private fun schedulePlaylistErrorSkip() {
+        errorSkipJob?.cancel()
+        errorSkipJob = controllerScope.launch {
+            delay(ERROR_AUTO_SKIP_DELAY_MS)
+            val current = _state.value
+            if (!userPaused && current.isPlaylistActive && current.activeItem != null) {
+                runJs("try { if (player && player.nextVideo) player.nextVideo(); } catch(e) {}")
+            }
+        }
+    }
+
     private fun syncKeepAliveFlag() {
         val st = _state.value
-        val keepAlive = st.backgroundAudioAllowed &&
-            st.activeItem != null &&
-            (st.isPlaying || st.isBuffering || !st.isInBackground)
+        val keepAlive = YouTubePlaybackGuards.shouldKeepAliveInBackground(
+            backgroundAudioAllowed = st.backgroundAudioAllowed,
+            hasActiveItem = st.activeItem != null,
+            isPlaying = st.isPlaying,
+            isBuffering = st.isBuffering,
+            isTransitioning = st.isTransitioning,
+            isInBackground = st.isInBackground,
+        )
         mainHandler.post {
             webView?.keepAliveInBackground = keepAlive
         }
@@ -455,6 +711,7 @@ class YouTubePlayerController(private val appContext: Context) {
     }
 
     fun destroy() {
+        cancelTransientJobs()
         serviceStartedForSession = false
         playlistFetchJob?.cancel()
         controllerScope.cancel()
@@ -493,6 +750,10 @@ class YouTubePlayerController(private val appContext: Context) {
             safeVid != null ->
                 "https://www.youtube.com/embed/$safeVid?enablejsapi=1&playsinline=1&rel=0&modestbranding=1&autoplay=1&iv_load_policy=3&origin=$encodedOrigin"
             else -> ""
+        }
+
+        if (embedSrc.isEmpty()) {
+            return "<!DOCTYPE html><html><body style=\"margin:0;background:#000;\"></body></html>"
         }
 
         // Explicit iframe with referrerpolicy="strict-origin-when-cross-origin" avoids YouTube Error 152/153
@@ -536,6 +797,7 @@ class YouTubePlayerController(private val appContext: Context) {
                 var progressTimer = null;
                 var pollIntervalMs = 500;
                 var lastPlaylistKey = "";
+                var lastVideoId = "";
 
                 function reportInfo() {
                   if (!player || !window.AJYouTubeBridge) return;
@@ -553,8 +815,10 @@ class YouTubePlayerController(private val appContext: Context) {
                         } catch (e) {}
                       }
                     }
+                    var vid = (data && data.video_id) ? String(data.video_id) : "";
+                    if (vid) lastVideoId = vid;
                     AJYouTubeBridge.onVideoInfo(
-                      (data && data.video_id) ? String(data.video_id) : "",
+                      vid,
                       (data && data.title) ? String(data.title) : "",
                       pIdx >= 0 ? pIdx : 0,
                       pSize
@@ -582,6 +846,13 @@ class YouTubePlayerController(private val appContext: Context) {
                       var cur = player.getCurrentTime ? player.getCurrentTime() : 0;
                       var dur = player.getDuration ? player.getDuration() : 0;
                       AJYouTubeBridge.onProgress(cur || 0, dur || 0);
+                      if (player.getVideoData) {
+                        var vData = player.getVideoData();
+                        var curVid = (vData && vData.video_id) ? String(vData.video_id) : "";
+                        if (curVid && curVid !== lastVideoId) {
+                          reportInfo();
+                        }
+                      }
                       if (player.getPlaylist) {
                         var list = player.getPlaylist();
                         if (Array.isArray(list) && list.length > 0) {
@@ -612,12 +883,12 @@ class YouTubePlayerController(private val appContext: Context) {
                     events: {
                       'onReady': function() {
                         if (window.AJYouTubeBridge) AJYouTubeBridge.onReady();
-                        reportInfo();
+                        syncFromPlayer();
                         startProgressLoop();
                       },
                       'onStateChange': function(event) {
                         if (window.AJYouTubeBridge) AJYouTubeBridge.onStateChange(event.data);
-                        if (event.data === 1 || event.data === 2 || event.data === 3 || event.data === 5 || event.data === -1) {
+                        if (event.data === 0 || event.data === 1 || event.data === 2 || event.data === 3 || event.data === 5 || event.data === -1) {
                           reportInfo();
                         }
                       },
@@ -640,6 +911,7 @@ class YouTubePlayerController(private val appContext: Context) {
         videoIds: List<String>,
         signature: String,
         startIndex: Int,
+        expectedPlaylistId: String?,
     ) {
         playlistFetchJob?.cancel()
         playlistFetchJob = controllerScope.launch {
@@ -653,9 +925,10 @@ class YouTubePlayerController(private val appContext: Context) {
 
             if (orderedIndices.isEmpty()) return@launch
 
-            val semaphore = Semaphore(4)
-            orderedIndices.chunked(4).forEach { batch ->
-                if (lastPlaylistSignature != signature) return@launch
+            // Keep concurrency modest (2) so oEmbed fetches do not contend with streaming audio/video
+            val semaphore = Semaphore(2)
+            orderedIndices.chunked(2).forEach { batch ->
+                if (!isActive || lastPlaylistSignature != signature) return@launch
                 val resolved = batch.map { idx ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
@@ -671,11 +944,11 @@ class YouTubePlayerController(private val appContext: Context) {
                     }
                 }.awaitAll().filterNotNull()
 
-                if (resolved.isNotEmpty() && lastPlaylistSignature == signature) {
+                if (resolved.isNotEmpty() && isActive && lastPlaylistSignature == signature) {
                     val byIndex = resolved.toMap()
                     val preferredMeta = byIndex[0] ?: resolved.first().second
                     val activePlaylistItem = _state.value.activeItem
-                    if (activePlaylistItem?.isPlaylist == true) {
+                    if (activePlaylistItem?.isPlaylist == true && activePlaylistItem.playlistId == expectedPlaylistId) {
                         onPlaylistMetadataDiscovered?.invoke(
                             activePlaylistItem,
                             preferredMeta.thumbnailUrl,
@@ -718,9 +991,18 @@ class YouTubePlayerController(private val appContext: Context) {
         @JavascriptInterface
         fun onReady() {
             mainHandler.post {
+                val current = _state.value
                 _state.update { it.copy(isReady = true, isBuffering = false) }
-                // Restore last saved position if the iframe ever reloaded unexpectedly
-                if (lastKnownSeconds > 3f) {
+                // Only restore saved position on an explicit same-video reload — never across playlist songs
+                if (
+                    YouTubePlaybackGuards.shouldRestoreSeekPosition(
+                        allowRestore = allowPositionRestoreOnReady,
+                        lastKnownVideoId = lastKnownVideoId,
+                        lastKnownSeconds = lastKnownSeconds,
+                        currentVideoId = current.currentVideoId,
+                    )
+                ) {
+                    allowPositionRestoreOnReady = false
                     seekTo(lastKnownSeconds)
                 }
             }
@@ -729,32 +1011,158 @@ class YouTubePlayerController(private val appContext: Context) {
         @JavascriptInterface
         fun onStateChange(stateCode: Int) {
             mainHandler.post {
-                val isPlaying = stateCode == 1
-                val isBuffering = stateCode == 3
                 val current = _state.value
-                _state.update {
-                    it.copy(
-                        isPlaying = isPlaying,
-                        isBuffering = isBuffering,
-                        errorMessage = if (isPlaying) null else it.errorMessage,
-                    )
-                }
-                if (isPlaying && current.backgroundAudioAllowed && current.activeItem != null) {
-                    syncKeepAliveFlag()
-                    audioFocusHelper.registerNoisyReceiver()
-                    runJs("try { if (window.startProgressLoop) startProgressLoop(); } catch(e) {}")
-                    if (!serviceStartedForSession) {
-                        serviceStartedForSession = true
-                        YouTubePlaybackService.startOrUpdate(appContext)
+                when (stateCode) {
+                    1 -> { // PLAYING
+                        userPaused = false
+                        consecutiveErrorCount = 0
+                        cancelTransientJobs()
+                        _state.update {
+                            it.copy(
+                                isPlaying = true,
+                                isBuffering = false,
+                                isTransitioning = false,
+                                errorMessage = null,
+                                lastErrorCode = null,
+                            )
+                        }
+                        syncKeepAliveFlag()
+                        if (current.backgroundAudioAllowed && current.activeItem != null) {
+                            audioFocusHelper.registerNoisyReceiver()
+                            ensureBackgroundServiceIfNeeded()
+                        }
+                        val intervalMs = if (current.isInBackground) 2000 else 500
+                        runJs("try { if (window.setPollingInterval) setPollingInterval($intervalMs); } catch(e) {}")
                     }
-                } else if (!isPlaying && !isBuffering) {
-                    syncKeepAliveFlag()
-                    if (current.isInBackground) {
-                        runJs("try { if (window.stopProgressLoop) stopProgressLoop(); } catch(e) {}")
+                    3 -> { // BUFFERING
+                        cuedAutoPlayJob?.cancel()
+                        _state.update {
+                            it.copy(
+                                isPlaying = false,
+                                isBuffering = true,
+                            )
+                        }
+                        syncKeepAliveFlag()
+                        if (current.backgroundAudioAllowed && current.activeItem != null && !userPaused) {
+                            ensureBackgroundServiceIfNeeded()
+                        }
                     }
-                }
-                if (!isPlaying && stateCode == 2 && current.isInBackground && current.backgroundAudioAllowed && wasPlayingBeforeBackground) {
-                    wasPlayingBeforeBackground = false
+                    0 -> { // ENDED
+                        lastKnownSeconds = 0f
+                        allowPositionRestoreOnReady = false
+                        cuedAutoPlayJob?.cancel()
+                        if (current.isRepeatEnabled && !userPaused && current.activeItem != null) {
+                            _state.update {
+                                it.copy(
+                                    isPlaying = false,
+                                    isBuffering = true,
+                                    isTransitioning = true,
+                                    currentSeconds = 0f,
+                                )
+                            }
+                            scheduleTransitionTimeout()
+                            syncKeepAliveFlag()
+                            if (current.backgroundAudioAllowed) {
+                                ensureBackgroundServiceIfNeeded()
+                            }
+                            runJs("try { if (player && player.seekTo) player.seekTo(0, true); if (player && player.playVideo) player.playVideo(); } catch(e) {}")
+                            return@post
+                        }
+                        val hasNextInPlaylist = current.isPlaylistActive &&
+                            !userPaused &&
+                            (current.playlistSize <= 0 || current.playlistIndex < current.playlistSize - 1)
+                        _state.update {
+                            it.copy(
+                                isPlaying = false,
+                                isBuffering = hasNextInPlaylist,
+                                isTransitioning = hasNextInPlaylist,
+                            )
+                        }
+                        if (hasNextInPlaylist) {
+                            scheduleTransitionTimeout()
+                            syncKeepAliveFlag()
+                            if (current.backgroundAudioAllowed) {
+                                ensureBackgroundServiceIfNeeded()
+                            }
+                        } else {
+                            transitionTimeoutJob?.cancel()
+                            syncKeepAliveFlag()
+                            if (current.isInBackground) {
+                                runJs("try { if (window.stopProgressLoop) stopProgressLoop(); } catch(e) {}")
+                            }
+                        }
+                    }
+                    5 -> { // CUED
+                        lastKnownSeconds = 0f
+                        allowPositionRestoreOnReady = false
+                        val shouldContinue = current.isPlaylistActive && !userPaused && current.activeItem != null
+                        _state.update {
+                            it.copy(
+                                isPlaying = false,
+                                isBuffering = shouldContinue,
+                                isTransitioning = shouldContinue,
+                            )
+                        }
+                        if (shouldContinue) {
+                            scheduleTransitionTimeout()
+                            syncKeepAliveFlag()
+                            scheduleCuedAutoPlay()
+                        } else {
+                            transitionTimeoutJob?.cancel()
+                            syncKeepAliveFlag()
+                            if (current.isInBackground) {
+                                runJs("try { if (window.stopProgressLoop) stopProgressLoop(); } catch(e) {}")
+                            }
+                        }
+                    }
+                    -1 -> { // UNSTARTED
+                        val keepTransition = current.isPlaylistActive &&
+                            !userPaused &&
+                            (current.isTransitioning || current.isPlaying || current.isBuffering)
+                        _state.update {
+                            it.copy(
+                                isPlaying = false,
+                                isBuffering = keepTransition,
+                                isTransitioning = keepTransition,
+                            )
+                        }
+                        if (keepTransition) {
+                            scheduleTransitionTimeout()
+                            syncKeepAliveFlag()
+                        } else {
+                            syncKeepAliveFlag()
+                            if (current.isInBackground && !current.isTransitioning) {
+                                runJs("try { if (window.stopProgressLoop) stopProgressLoop(); } catch(e) {}")
+                            }
+                        }
+                    }
+                    2 -> { // PAUSED
+                        // YouTube IFrame sometimes emits a transient PAUSED during playlist track skips.
+                        // Keep transition locks alive until timeout or PLAYING when user didn't pause.
+                        val ignoreAsTransient = !userPaused && current.isTransitioning
+                        if (ignoreAsTransient) {
+                            _state.update { it.copy(isPlaying = false) }
+                            syncKeepAliveFlag()
+                        } else {
+                            transitionTimeoutJob?.cancel()
+                            cuedAutoPlayJob?.cancel()
+                            wasPlayingBeforeBackground = false
+                            _state.update {
+                                it.copy(
+                                    isPlaying = false,
+                                    isBuffering = false,
+                                    isTransitioning = false,
+                                )
+                            }
+                            syncKeepAliveFlag()
+                            if (current.isInBackground) {
+                                runJs("try { if (window.stopProgressLoop) stopProgressLoop(); } catch(e) {}")
+                            }
+                        }
+                    }
+                    else -> {
+                        syncKeepAliveFlag()
+                    }
                 }
             }
         }
@@ -764,8 +1172,12 @@ class YouTubePlayerController(private val appContext: Context) {
             mainHandler.post {
                 val cur = currentSec.toFloat().coerceAtLeast(0f)
                 val dur = durationSec.toFloat().coerceAtLeast(0f)
+                val activeVid = _state.value.currentVideoId
                 if (cur > 0.5f) {
                     lastKnownSeconds = cur
+                    if (!activeVid.isNullOrBlank()) {
+                        lastKnownVideoId = activeVid
+                    }
                 }
                 _state.update {
                     it.copy(
@@ -804,10 +1216,16 @@ class YouTubePlayerController(private val appContext: Context) {
                 lastPlaylistSignature = signature
 
                 val currentState = _state.value
+                val curVid = currentState.currentVideoId
                 val entries = parsedIds.mapIndexed { idx, vid ->
                     val cached = metadataCache.get(vid)
+                    val matchesCurrent = if (!curVid.isNullOrBlank()) {
+                        vid == curVid
+                    } else {
+                        idx == currentState.playlistIndex
+                    }
                     val liveTitle = currentState.currentVideoTitle?.takeIf {
-                        it.isNotBlank() && (vid == currentState.currentVideoId || idx == currentState.playlistIndex)
+                        it.isNotBlank() && matchesCurrent
                     }
                     when {
                         cached != null -> YouTubePlaylistEntry(
@@ -857,6 +1275,7 @@ class YouTubePlayerController(private val appContext: Context) {
                     videoIds = parsedIds,
                     signature = signature,
                     startIndex = currentState.playlistIndex.coerceIn(0, parsedIds.lastIndex),
+                    expectedPlaylistId = currentState.activeItem?.playlistId,
                 )
             }
         }
@@ -865,40 +1284,68 @@ class YouTubePlayerController(private val appContext: Context) {
         fun onVideoInfo(videoId: String, title: String, playlistIndex: Int, playlistSize: Int) {
             mainHandler.post {
                 val currentItem = _state.value.activeItem
+                val safeVideoId = videoId.trim().takeIf { YouTubeUrlParser.isSafeVideoId(it) }
                 val cleanedTitle = title.trim()
-                if (YouTubeUrlParser.isSafeVideoId(videoId) && cleanedTitle.isNotEmpty()) {
-                    val prev = metadataCache.get(videoId)
+                if (safeVideoId != null && cleanedTitle.isNotEmpty()) {
+                    val prev = metadataCache.get(safeVideoId)
                     if (prev == null || prev.title.isBlank()) {
                         metadataCache.put(
-                            videoId,
+                            safeVideoId,
                             YouTubeOEmbedMeta(
                                 title = cleanedTitle,
                                 authorName = prev?.authorName.orEmpty(),
-                                thumbnailUrl = prev?.thumbnailUrl ?: YouTubeUrlParser.thumbnailUrlForVideo(videoId),
+                                thumbnailUrl = prev?.thumbnailUrl ?: YouTubeUrlParser.thumbnailUrlForVideo(safeVideoId),
                             ),
                         )
                     }
                 }
                 _state.update { prevState ->
+                    val trackChanged = YouTubePlaybackGuards.hasTrackChanged(
+                        previousVideoId = prevState.currentVideoId,
+                        newVideoId = safeVideoId,
+                        isPlaylistActive = prevState.isPlaylistActive,
+                        previousPlaylistIndex = prevState.playlistIndex,
+                        newPlaylistIndex = playlistIndex,
+                    )
+                    if (trackChanged) {
+                        lastKnownSeconds = 0f
+                        lastKnownVideoId = safeVideoId
+                        allowPositionRestoreOnReady = false
+                    } else if (safeVideoId != null && lastKnownVideoId == null) {
+                        lastKnownVideoId = safeVideoId
+                    }
+
                     val updatedList = if (cleanedTitle.isNotEmpty() && prevState.playlistItems.isNotEmpty()) {
                         prevState.playlistItems.map { entry ->
-                            if (entry.videoId == videoId || entry.index == playlistIndex) {
-                                if (!entry.isMetadataLoaded || entry.title != cleanedTitle) {
-                                    entry.copy(
-                                        title = cleanedTitle,
-                                        isMetadataLoaded = true,
-                                    )
-                                } else entry
-                            } else entry
+                            // Match strictly by videoId when available to avoid overwriting the wrong track title
+                            val isMatch = if (safeVideoId != null) {
+                                entry.videoId == safeVideoId
+                            } else {
+                                entry.index == playlistIndex
+                            }
+                            if (isMatch && (!entry.isMetadataLoaded || entry.title != cleanedTitle)) {
+                                entry.copy(
+                                    title = cleanedTitle,
+                                    isMetadataLoaded = true,
+                                )
+                            } else {
+                                entry
+                            }
                         }
-                    } else prevState.playlistItems
+                    } else {
+                        prevState.playlistItems
+                    }
 
                     prevState.copy(
-                        currentVideoId = videoId.ifBlank { prevState.currentVideoId },
+                        currentVideoId = safeVideoId ?: prevState.currentVideoId,
                         currentVideoTitle = cleanedTitle.ifBlank { prevState.currentVideoTitle },
+                        currentSeconds = if (trackChanged) 0f else prevState.currentSeconds,
+                        durationSeconds = if (trackChanged) 0f else prevState.durationSeconds,
                         playlistIndex = playlistIndex.coerceAtLeast(0),
                         playlistSize = maxOf(playlistSize.coerceAtLeast(0), updatedList.size),
                         playlistItems = updatedList,
+                        errorMessage = if (trackChanged) null else prevState.errorMessage,
+                        lastErrorCode = if (trackChanged) null else prevState.lastErrorCode,
                     )
                 }
                 if (currentItem != null && cleanedTitle.isNotEmpty() && !currentItem.isPlaylist) {
@@ -910,15 +1357,50 @@ class YouTubePlayerController(private val appContext: Context) {
         @JavascriptInterface
         fun onError(errorCode: Int) {
             mainHandler.post {
-                _state.update {
-                    it.copy(
-                        isPlaying = false,
-                        isBuffering = false,
-                        lastErrorCode = errorCode,
-                        errorMessage = mapYouTubeError(errorCode),
-                    )
+                cuedAutoPlayJob?.cancel()
+                val current = _state.value
+                val shouldSkip = YouTubePlaybackGuards.shouldAutoSkipPlaylistError(
+                    errorCode = errorCode,
+                    isPlaylistActive = current.isPlaylistActive,
+                    playlistIndex = current.playlistIndex,
+                    playlistSize = current.playlistSize,
+                    consecutiveErrors = consecutiveErrorCount,
+                )
+                if (shouldSkip && !userPaused) {
+                    consecutiveErrorCount += 1
+                    _state.update {
+                        it.copy(
+                            isPlaying = false,
+                            isBuffering = true,
+                            isTransitioning = true,
+                            lastErrorCode = errorCode,
+                            errorMessage = "Skipping unavailable video (Error $errorCode)…",
+                        )
+                    }
+                    scheduleTransitionTimeout()
+                    syncKeepAliveFlag()
+                    schedulePlaylistErrorSkip()
+                } else {
+                    transitionTimeoutJob?.cancel()
+                    errorSkipJob?.cancel()
+                    _state.update {
+                        it.copy(
+                            isPlaying = false,
+                            isBuffering = false,
+                            isTransitioning = false,
+                            lastErrorCode = errorCode,
+                            errorMessage = mapYouTubeError(errorCode),
+                        )
+                    }
+                    syncKeepAliveFlag()
                 }
             }
         }
+    }
+
+    companion object {
+        private const val TRANSITION_TIMEOUT_MS = 15_000L
+        private const val CUED_AUTO_PLAY_DELAY_MS = 700L
+        private const val ERROR_AUTO_SKIP_DELAY_MS = 900L
     }
 }
