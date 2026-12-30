@@ -509,6 +509,7 @@ private fun AJPlayerRoot(
                     onDeleteVideo = onRequestDeleteVideo,
                     onDeleteVideos = onRequestDeleteVideos,
                     onMarkWatched = { viewModel.markVideosWatched(it) },
+                    onClearContinueWatching = { viewModel.clearContinueWatching(it) },
                     modifier = contentModifier,
                 )
 

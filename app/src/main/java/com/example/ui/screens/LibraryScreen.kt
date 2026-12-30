@@ -88,6 +88,7 @@ private data class FolderBucket(
     val totalBytes: Long,
     val previewVideo: VideoEntity,
     val latestAddedMs: Long,
+    val newCount: Int,
 )
 
 @Composable
@@ -111,6 +112,7 @@ fun LibraryScreen(
     onDeleteVideo: (VideoEntity) -> Unit,
     onDeleteVideos: (List<VideoEntity>) -> Unit,
     onMarkWatched: (List<VideoEntity>) -> Unit,
+    onClearContinueWatching: (List<VideoEntity>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isInsideFolder = selectedFolder != "All" && hasStoragePermission
@@ -128,7 +130,9 @@ fun LibraryScreen(
         }
     }
 
-    val folderBuckets = remember(videos) {
+    val nowMs = remember(videos) { System.currentTimeMillis() }
+
+    val folderBuckets = remember(videos, nowMs) {
         videos.groupBy { it.category.ifBlank { "Device" } }
             .map { (name, items) ->
                 val newest = items.maxByOrNull { maxOf(it.lastPlayedAtMs, it.addedAtMs) } ?: items.first()
@@ -138,6 +142,7 @@ fun LibraryScreen(
                     totalBytes = items.sumOf { it.estimatedSizeBytes },
                     previewVideo = newest,
                     latestAddedMs = items.maxOfOrNull { it.addedAtMs } ?: 0L,
+                    newCount = items.count { it.isNewVideo(nowMs) },
                 )
             }
             .sortedByDescending { it.latestAddedMs }
@@ -445,6 +450,7 @@ fun LibraryScreen(
                             val isSelected = video.id in selectedIds
                             DeviceVideoCard(
                                 video = video,
+                                isNew = video.isNewVideo(nowMs),
                                 isSelectionMode = isSelecting,
                                 isSelected = isSelected,
                                 onPlay = {
@@ -500,20 +506,38 @@ fun LibraryScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                                    .padding(start = 20.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = "Continue Watching",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                )
-                                Text(
-                                    text = "${continueWatching.size}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = "Continue Watching",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                    )
+                                    Text(
+                                        text = "${continueWatching.size}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { onClearContinueWatching(continueWatching) },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("continue_watching_clear_button"),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.action_clear),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
                             }
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 20.dp),
@@ -585,6 +609,7 @@ fun LibraryScreen(
                         val isSelected = video.id in selectedIds
                         DeviceVideoCard(
                             video = video,
+                            isNew = video.isNewVideo(nowMs),
                             isSelectionMode = isSelecting,
                             isSelected = isSelected,
                             onPlay = {
@@ -668,13 +693,34 @@ private fun FolderListCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "${bucket.videos.size} video${if (bucket.videos.size == 1) "" else "s"} • ${formatBytes(bucket.totalBytes)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "${bucket.videos.size} video${if (bucket.videos.size == 1) "" else "s"} • ${formatBytes(bucket.totalBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (bucket.newCount > 0) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.testTag("folder_new_badge_${bucket.name.lowercase().replace(" ", "_")}"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.folder_new_count, bucket.newCount),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                            )
+                        }
+                    }
+                }
             }
 
             Icon(
@@ -936,6 +982,7 @@ private fun ContinueWatchingCard(
 @Composable
 private fun DeviceVideoCard(
     video: VideoEntity,
+    isNew: Boolean,
     isSelectionMode: Boolean,
     isSelected: Boolean,
     onPlay: () -> Unit,
@@ -978,6 +1025,24 @@ private fun DeviceVideoCard(
                     contentDescription = video.title,
                     modifier = Modifier.fillMaxSize(),
                 )
+                if (isNew) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(5.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(4.dp)
+                            .testTag("video_new_badge_${video.id}"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.badge_new),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                }
                 if (video.durationMs > 0L) {
                     Surface(
                         color = Color.Black.copy(alpha = 0.74f),

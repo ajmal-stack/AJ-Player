@@ -589,6 +589,14 @@ class KinoPlayViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun clearContinueWatching(videos: List<VideoEntity>) {
+        if (videos.isEmpty()) return
+        viewModelScope.launch {
+            repo.markVideosWatched(videos)
+            showToast("Cleared Continue Watching")
+        }
+    }
+
     fun requestDeleteVideos(videos: List<VideoEntity>) {
         if (videos.isEmpty()) return
         if (videos.size == 1) {

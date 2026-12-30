@@ -23,6 +23,7 @@ data class ScannedLocalVideo(
     val height: Int,
     val mimeType: String,
     val dateModifiedMs: Long,
+    val dateAddedMs: Long = dateModifiedMs,
 ) {
     val resolutionBadge: String
         get() = when {
@@ -130,7 +131,7 @@ object LocalMediaScanner {
                         video
                     }
                 }
-                .sortedByDescending { it.dateModifiedMs }
+                .sortedByDescending { maxOf(it.dateModifiedMs, it.dateAddedMs) }
 
             MediaScanResult(
                 videos = finalVideos,
@@ -152,6 +153,7 @@ object LocalMediaScanner {
             MediaStore.Video.Media.HEIGHT,
             MediaStore.Video.Media.MIME_TYPE,
             MediaStore.Video.Media.DATE_MODIFIED,
+            MediaStore.Video.Media.DATE_ADDED,
             MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -187,6 +189,7 @@ object LocalMediaScanner {
             val heightCol = c.getColumnIndex(MediaStore.Video.Media.HEIGHT)
             val mimeCol = c.getColumnIndex(MediaStore.Video.Media.MIME_TYPE)
             val modCol = c.getColumnIndex(MediaStore.Video.Media.DATE_MODIFIED)
+            val addCol = c.getColumnIndex(MediaStore.Video.Media.DATE_ADDED)
             val bucketCol = c.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
             val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 c.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
@@ -259,7 +262,10 @@ object LocalMediaScanner {
                 val width = if (widthCol >= 0 && !c.isNull(widthCol)) c.getInt(widthCol).coerceAtLeast(0) else 0
                 val height = if (heightCol >= 0 && !c.isNull(heightCol)) c.getInt(heightCol).coerceAtLeast(0) else 0
                 val mimeType = if (mimeCol >= 0 && !c.isNull(mimeCol)) c.getString(mimeCol).orEmpty() else ""
-                val modMs = if (modCol >= 0 && !c.isNull(modCol)) c.getLong(modCol).coerceAtLeast(0L) * 1000L else System.currentTimeMillis()
+                val modMs = if (modCol >= 0 && !c.isNull(modCol)) c.getLong(modCol).coerceAtLeast(0L) * 1000L else 0L
+                val addedMs = if (addCol >= 0 && !c.isNull(addCol)) c.getLong(addCol).coerceAtLeast(0L) * 1000L else 0L
+                val effectiveModMs = modMs.takeIf { it > 0L } ?: addedMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                val effectiveAddedMs = maxOf(effectiveModMs, addedMs)
 
                 results.add(
                     Triple(
@@ -273,7 +279,8 @@ object LocalMediaScanner {
                             width = width,
                             height = height,
                             mimeType = mimeType,
-                            dateModifiedMs = modMs,
+                            dateModifiedMs = effectiveModMs,
+                            dateAddedMs = effectiveAddedMs,
                         ),
                         parentKey,
                         qualifier,

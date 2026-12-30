@@ -59,4 +59,15 @@ data class VideoEntity(
             }
             else -> 0f
         }
+
+    fun isNewVideo(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (lastPlayedAtMs > 0L || lastPositionMs > 0L || addedAtMs <= 0L) return false
+        val ageMs = nowMs - addedAtMs
+        return ageMs in -FUTURE_SKEW_MS..NEW_VIDEO_WINDOW_MS
+    }
+
+    companion object {
+        const val NEW_VIDEO_WINDOW_MS: Long = 7L * 24L * 60L * 60L * 1000L
+        const val FUTURE_SKEW_MS: Long = 60L * 60L * 1000L
+    }
 }

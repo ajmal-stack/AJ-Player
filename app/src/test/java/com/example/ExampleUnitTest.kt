@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.db.VideoEntity
 import com.example.data.model.SubtitleCue
 import com.example.data.subtitle.SubtitleParser
 import com.example.data.youtube.YouTubeRepository
@@ -409,5 +410,34 @@ class ExampleUnitTest {
         newPlaylistIndex = 1,
       )
     )
+  }
+
+  @Test
+  fun videoEntity_isNewVideo_checksAgeAndPlayedState() {
+    val nowMs = 1_700_000_000_000L
+    fun makeVideo(addedAtMs: Long, lastPlayedAtMs: Long = 0L, lastPositionMs: Long = 0L) = VideoEntity(
+      id = "ms_1",
+      title = "Clip",
+      subtitle = "Download • MP4",
+      description = "",
+      category = "Download",
+      streamUrl = "content://media/1",
+      downloadUrl = "content://media/1",
+      addedAtMs = addedAtMs,
+      lastPlayedAtMs = lastPlayedAtMs,
+      lastPositionMs = lastPositionMs,
+    )
+
+    // Newly downloaded or recorded video (unplayed) -> NEW
+    assertTrue(makeVideo(addedAtMs = nowMs - 60_000L).isNewVideo(nowMs))
+    assertTrue(makeVideo(addedAtMs = nowMs - VideoEntity.NEW_VIDEO_WINDOW_MS).isNewVideo(nowMs))
+    // Slight future clock skew tolerance
+    assertTrue(makeVideo(addedAtMs = nowMs + 10 * 60_000L).isNewVideo(nowMs))
+
+    // Older than 7 days -> not NEW
+    assertFalse(makeVideo(addedAtMs = nowMs - VideoEntity.NEW_VIDEO_WINDOW_MS - 1_000L).isNewVideo(nowMs))
+    // Played or marked watched -> not NEW
+    assertFalse(makeVideo(addedAtMs = nowMs - 60_000L, lastPlayedAtMs = nowMs).isNewVideo(nowMs))
+    assertFalse(makeVideo(addedAtMs = nowMs - 60_000L, lastPositionMs = 5_000L).isNewVideo(nowMs))
   }
 }

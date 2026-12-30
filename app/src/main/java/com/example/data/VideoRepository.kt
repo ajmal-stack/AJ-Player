@@ -128,7 +128,7 @@ class VideoRepository(
                         preferredAudioLang = "",
                         preferredSubtitleLang = "",
                         isLocalImport = true,
-                        addedAtMs = item.dateModifiedMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                        addedAtMs = maxOf(item.dateModifiedMs, item.dateAddedMs).takeIf { it > 0L } ?: System.currentTimeMillis(),
                     )
                 )
             }

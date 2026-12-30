@@ -107,4 +107,8 @@
     <string name="youtube_empty_title">Stream YouTube Here</string>
     <string name="youtube_empty_body">Paste any YouTube video or playlist link above to watch inside AJ Player. Minimize anytime to keep playing in a floating mini-player.</string>
     <string name="youtube_cd_show_controls">Show landscape controls</string>
+    <string name="badge_new">NEW</string>
+    <string name="folder_new_count">%1$d new</string>
+    <string name="action_clear">Clear</string>
+    <string name="cd_clear_continue_watching">Clear Continue Watching list</string>
 </resources>
